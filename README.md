@@ -1,313 +1,162 @@
-# ComfyUI MiniMax H3 Timeline Director
+# ComfyUI MiniMax H3 时间线导演台（V9.0）
 
-Start with the [**MiniMaxH3 All-in-One Full Timeline Director workflow**](example_workflows/MiniMaxH3全功能合一完全体导演台工作流.json):
-one lightweight graph covers text-to-video, image reference, audio-driven generation, video editing,
-character replacement, motion transfer, digital humans, and manually segmented long-video generation.
+一个 ComfyUI 自定义节点包：把参考视频、配对原声、固定 Guide、独立图片 / 音频集中到一条可编辑时间线上，驱动 MiniMax H3 生成从单镜到任意长度的分段视频，并支持**选段运行 + 缓存拼接**、音画同步、逐段进度与低清预览。
 
-[简体中文](README_CN.md) · English
+- 当前版本：**0.9.0（V9.0）**，发布日期 2026-12-19，变更见 [CHANGELOG.md](CHANGELOG.md) `[0.9.0]`。
+- 配套 skill：[xiaoneng-duanju v1.6.59](https://github.com/as36160686-andy/xiaoneng-duanju) — 从剧本产出八提示词与 `.mmxpack.zip` 导演包，导入本导演台即可生成。
+- 上游项目：[Songssx/ComfyUI-MiniMaxH3-TimelineDirector](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector)。本仓库是在其基础上的本地改造分支，重点在选段运行语义、音画同步与可观测性。
 
-## Headline feature: lightweight unlimited-length video generation
+[简体中文](README_CN.md) · [English](#english)
 
-The plugin splits any target duration into continuous segments and completes them in one ComfyUI
-execution: per-segment generation with one shared seed, direct continuation from the previous
-AV-latent tail, adaptive Drift-Control video masking, Soft AV audio continuity, overlap removal, and final synchronized assembly. Extend the result by increasing
-the segment count—without generic Loop nodes or duplicated sampler chains. Practical length is limited
-only by local VRAM, RAM, disk space, and ComfyUI execution limits.
+---
 
-For long-form digital humans, standalone audio can be set to **Locked Original Audio**. The source
-waveform is sliced on the timeline and injected through the native AV-latent mask/sigma path, so lip
-motion remains audio-driven while the final soundtrack preserves the uploaded recording unchanged.
+## 它做什么
 
-[Download the all-in-one workflow](example_workflows/MiniMaxH3全功能合一完全体导演台工作流.json) ·
-[Chinese guide](docs/FINITE_SEGMENT_EXPANSION_CN.md) ·
-[Chinese prompt specification](docs/MiniMax_H3_循环分段提示词_Agent规范.md)
+- **一条时间线覆盖多种任务**：文生视频、图生视频、音频参考生成、参考视频编辑、角色替换、动作迁移、数字人口型、多段长视频——用同一个「全能导演台」工作流，无需重连采样链。
+- **有限分段直接续接**：把目标时长切成连续的段，一次 ComfyUI 执行内逐段采样完成后拼接。段间直接延续 AV latent 尾帧，配合 Drift-Control 动态前缀掩码与 Soft AV 音频过渡，去掉重叠区后合成，避免 RGB 反复解码编码导致的模糊与接缝。
+- **长视频数字人**：独立音频可设为「锁定原声」，源波形在时间线切片后经原生 AV mask/sigma 路径注入，口型由音频驱动，成片音轨保持上传录音不变。
+- **两阶段渐进分辨率**：75% 低分辨率 + 25% 高分辨率，后期段同时携带低分辨率尾帧与高分辨率上下文，避免反复缩放的质量损失。运行时已内置，无需另装 `comfyui-SelfLift`。
+- **Tela 加速**：采样链路原生支持 Tela 引擎，工作流零改动即可加速单阶段与两阶段采样；缺少运行时或检测到不支持的选项时自动回退到原生 ComfyUI。
 
-[![Lightweight unlimited-length workflow](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/releases/download/v0.6.0/infinite-workflow.webp)](example_workflows/MiniMaxH3全功能合一完全体导演台工作流.json)
+---
 
-## SelfLift two-stage sampling: fast 75% low-res + 25% high-res generation
+## V9.0 重点改造
 
-The Material Planner now integrates a MiniMax H3 adaptation of SelfLift progressive-resolution
-sampling. Enable **Two-stage sampling**, select an H3 Latent Upscaler from
-`ComfyUI/models/latent_upscale_models/`, and set **High-resolution sampling steps**. A recommended
-starting point is `25%` of the scheduler's total steps: for an 8-step schedule, set 2 high-resolution
-steps to run `6 low-resolution steps + latent lift + 2 high-resolution steps`. The high-resolution
-value must be greater than zero and lower than the scheduler's total step count.
+这一版围绕「选段运行」把导演台与搅拌手（AIMixer）的 `segments` 语义对齐，并补齐音画同步与运行可观测性。
 
-![Two-stage toggle, model selector, and high-resolution step control](docs/images/two-stage-controls.png)
+### 1. 选段运行 = 搅拌手 `segments` 决策架构
 
-This is not a per-segment upscale shortcut. Every later segment carries both the preceding native
-low-resolution latent tail and the final high-resolution context, with Drift-Control applied at both
-resolution stages. The resulting long-video path avoids progressive quality loss from repeated
-resizing or VAE round trips and removes the blur, white flashes, and visible seams normally associated
-with multi-segment generation.
+勾选段重新采样；未勾选段按以下优先级填充，**绝不强制重采样未勾选段**：
 
-Creator benchmark: a `1536×832`, `29-second` video rendered directly in approximately `10 minutes`
-with a `75%` low-resolution / `25%` high-resolution schedule. Actual speed depends on GPU, VRAM,
-model, step count, and reference complexity. When standalone audio is locked or reference-video source
-audio is enabled, the native zero-denoise AV path restores one continuous source waveform; creator
-tests retain `99%+` content and timing consistency. The final MP4 saver may still re-encode audio.
+1. 当前分辨率匹配的精确段缓存；
+2. stale 缓存（只要没换源视频可用）；
+3. 源视频透传（仅 v2v / r2v，gen 类不透传）；
+4. 都没有则**跳过该段，不让整轮失败**（构图式插件在构图阶段就不为该段建节点，剩余段按参与位置 `compose_index` 首尾相接）。
 
-One workflow covers text-to-video, image-to-video, audio-reference generation, image plus audio,
-reference-video editing, character replacement, motion transfer, digital-human lip sync, and
-multi-segment long videos without visible seams or progressive degradation.
+工具栏新增**清理缓存**按钮，点击后先统计段缓存文件数与体积并弹确认，确认后清理顶层 `*.pt`（保留 `_polluted_backup_*` 等备份目录）并重置内存索引。还有「全选」复选框：勾选则全部重采样，取消则全部走缓存填充，部分选中显示半选态。
 
-## Internal Tela acceleration (drop-in compatible with existing workflows)
+### 2. 音频不再丢失、长视频不再音画漂移
 
-The plugin now natively supports the [Tela](https://github.com/sfumato-ai/tela) inference engine inside its sampling pipeline:
+- 缓存段的音轨其实藏在 AV latent（NestedTensor 的 video+audio）里，新增 `MiniMaxH3SegmentAudioRestore`：从每段的 AV latent 解出真实音频，重采样统一到 44.1 kHz、单声道转立体声，再按本段贡献的画面帧数 `round(out_frames/24*sr)` pad/trim，用与画面相同的重叠头裁切方式对齐。无音轨时才静音回退。
+- 主循环所有段（新采样 + 缓存填充）统一走该节点；finalize 不再二次裁音频头，逐段 join 的 `AudioTrimTail` 已移除。无跳段时保留整片 `OutputTrim` 最终对齐。
 
-- **Zero workflow or UI changes**: Keep using the existing nodes, connections, and bundled example workflows unchanged.
-- **Full one-stage & SelfLift two-stage coverage**: Accelerates both one-stage sampling and SelfLift progressive two-stage sampling (e.g. 8 total steps split into `6 low-res + latent lift + 2 high-res`), preserving dynamic per-step Drift-Control prefix masks, Soft AV audio continuation, and locked original audio.
-- **Native LoRA passthrough & dedicated LoRA node**:
-  - Added **MiniMax H3 Load LoRA** (`MiniMaxH3LoraLoader`) supporting Tela's `auto` (recommended default; uses `branch` and automatically switches to `fold` for adapter-override LoRAs such as Acc-8Step / pi-H3), `branch`, `fold`, and `ref` modes, chainable for multi-LoRA stacking while keeping native ComfyUI fallback intact.
-  - Models patched via ComfyUI's built-in **LoraLoader** / **LoraLoaderModelOnly** are also automatically tracked and forwarded to Tela without requiring workflow edits.
-- **Automatic fallback**: Automatically falls back to native ComfyUI sampling when the patched Tela runtime library is absent or when unsupported options (such as unknown custom patches or unsupported samplers) are attached.
-- **Installation, VRAM budget & controls (updated for Tela `v0.5.22`)**:
-  - **Windows x64 prebuilt runtime (recommended)**: Download [**tela-director-windows-x86_64-cu13.zip**](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/releases/download/tela-runtime-v0.5.22/tela-director-windows-x86_64-cu13.zip) from GitHub Releases (built from Tela `v0.5.22`, multi-arch `sm_80/86/89/90/120` covering RTX 30/40/50 series, A100, and H100; requires PyTorch `cu130` or CUDA 13 Toolkit; includes CUDA Graph, PDL, Windows WDDM VRAM guardrails, and unpruned Comfy-Org checkpoint support), extract it directly into `ComfyUI/custom_nodes/ComfyUI-MiniMaxH3-TimelineDirector/` so `tela_runtime/director/tela.dll` is present (legacy `h3.dll` remains backward-compatible), and restart ComfyUI.
-  - **Build from source / Linux**: Build `tela.dll` / `libtela.so` from [sfumato-ai/tela](https://github.com/sfumato-ai/tela) `v0.5.22` with [tela_handoff.patch](tela_handoff.patch), then place it under `tela_runtime/director/` or point `TIMELINE_DIRECTOR_TELA_LIB` to it. Large binaries are hosted on GitHub Releases rather than committed to Git.
-  - Automatically plans resident DiT blocks and streaming from live available VRAM; set `TELA_VRAM_BUDGET` (e.g. `16gb`, `12gb`) before starting ComfyUI to cap VRAM usage explicitly.
-  - Set `TIMELINE_DIRECTOR_DISABLE_TELA=1` to force native ComfyUI sampling for A/B comparison.
+### 3. 逐段进度与低清生成预览
 
-### Tela Compatibility Notes & Gotchas
+- 新增 `MiniMaxH3SegmentProgress`（执行链内透传节点）：采样前 / 缓存填充后上报，控制台打印 `[H3生成进度] 正在生成第 N/M 段`，并通过 WebSocket `minimax_h3_timeline_progress` 广播。时间线上当前生成段的 `GEN N` 徽章亮起闪烁，进度条推进，整轮结束自动熄灭。
+- 新增 `MiniMaxH3SegmentPreviewPush`：每段 VAEDecode 之后抽 ≤16 帧、缩到 ≤480px，编码为循环 animated WebP 广播 `minimax_h3_timeline_preview`，复用「低清视频监看」面板逐段显示刚生成的画面，整轮结束切回源视频预览。预览失败不影响成片。
 
-If any condition below is not met, the plugin **silently falls back to native ComfyUI sampling** (no crash, but without Tela acceleration):
+> 实现要点：本插件是构图式 `GraphBuilder` + `enable_expand`，进度与预览必须串在**执行期的节点链**里；在构图函数里上报只会在点队列瞬间一次性打完。
 
-- **Checkpoint quantization format (most common gotcha)**: Tela `v0.5.22` supports **`int8` (including `int8_convrot`), `bf16`, `w4a4`/`w4a8` (INT4), and `nvfp4`** `.safetensors` DiT checkpoints (including unpruned Comfy-Org checkpoints) — it does **not** support **`fp8_scaled` (`F8_E4M3`)**.
-  - Selecting an `*_fp8_scaled.safetensors` checkpoint logs `has dtype F8_E4M3, expected I8` and falls back to ComfyUI. Switch to a similarly sized `*_int8_convrot.safetensors` checkpoint (e.g. `minimax_h3_ref2va_pruned_int8_convrot.safetensors`).
-- **LoRA loaders & tensor-key limits**:
-  - Use **MiniMax H3 Load LoRA** (default `apply_mode=auto`) or ComfyUI's built-in **LoraLoader / LoraLoaderModelOnly**. Third-party LoRA loaders or other untracked model patches trigger safe native fallback.
-  - A small number of community pruned LoRAs with non-standard keys or mismatched linear dimensions are rejected by Tela and automatically fall back to ComfyUI; standard MiniMax H3 LoRAs run natively on Tela.
-- **Sampler & conditioning requirements**:
-  - Supported samplers: **`euler`** (`s_churn=0`), **`dpmpp_2m`**, **`res_multistep`** (`eta=0`), and **`res_2s`** (`eta=0`). Requires **`cfg = 1.0`**, `highres_tiling` off, and a single positive conditioning entry without area masks or hooks.
-- **CUDA & GPU architecture**:
-  - The prebuilt Windows `tela.dll` targets **`sm_80/86/89/90/120`** (RTX 30/40/50 series, A100, H100) and requires **PyTorch `cu130`** or a local **CUDA 13 Toolkit**.
-- **How to verify Tela actually ran**:
-  - Check the ComfyUI console log for `[TimelineDirector Tela] two-stage low-res complete` / `two-stage high-res complete` or `single-stage complete` (without `fallback to ComfyUI`). Whenever fallback occurs, the reason is printed directly inside `fallback to ComfyUI (...)`.
+### 4. 分段素材按槽合并
 
-### Two directly generated, approximately one-minute examples
+分段图片 / 音频箱现在是真实的生成输入，按搅拌手 `director.plan.merge_indexed_refs` 语义合并：分段箱按拖拽顺序覆盖独立素材池的同槽位，其余槽保留独立素材，`<Picture N>` / `<Audio N>` 对未覆盖项保持稳定；空箱不改变任何行为（兼容老工作流）。失效 id 跳过；`audioMode=locked` 的锁定原声槽不参与覆盖，避免分段音频挤掉锁定音轨导致跨段音轨断裂。前端标签计数用同一套按槽合并逻辑镜像。
 
-Both videos were produced in one plugin execution and are `52.625 seconds / 1263 frames / 24fps`.
-Click a poster to play or download the original MP4. All media is hosted as GitHub Release assets, so
-it adds nothing to the plugin clone or installation size.
+### 5. 导演包导入
 
-| Finite direct-latent continuation | References with a 48-frame overlap |
+导入 `.mmxpack.zip` 时按包内 `output.continuityOverlapFrames` 设置段间引导重叠（缺省 39 帧，对齐到 H3 合法帧窗口），并尊重每段的 `continuityFromPrev` 布尔——只有标记 `true` 的段才应用引导，解决「所有段都有引导」的问题。分辨率（宽 / 高）随包同步到时间线。段间引导帧数在配套 skill 的看板上可选 1 / 22 / 39 帧。
+
+---
+
+## 主要节点
+
+| 节点 | 作用 |
 | --- | --- |
-| [![Play example one](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/releases/download/v0.6.0/case-finite-segments-60s.webp)](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/releases/download/v0.6.0/H3_finite_segments_60s.mp4) | [![Play example two](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/releases/download/v0.6.0/case-reference-overlap-60s.webp)](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/releases/download/v0.6.0/H3_reference_overlap48_60s.mp4) |
+| **MiniMax H3 Timeline Director** | 可编辑参考媒体时间线（主 UI）。 |
+| **MiniMax H3 Material Planner** | 编辑素材与segment 时间窗，输出 H3 plan 与有序 Omni 素材包。 |
+| **MiniMax H3 Plan Encoder** | 把 plan 编码为采样所需结构（原生 Loop 工作流可显式放入循环体）。 |
+| **MiniMax H3 Finite Segment Sampler** | 有限分段主采样：构图展开、段续接、掩码、缓存填充、拼接。 |
+| **MiniMax H3 Low-Memory Segment Video Sampler** | 低内存版本：逐段解码→编码到临时视频→释放，最后拼接为 `VIDEO` 直连 `SaveVideo`。 |
+| **MiniMax H3 native-loop 节点组** | Initialize / Select / Prepare / Accumulate / Finish，供 ComfyUI `Start Loop / End Loop` 自由编排。 |
+| **MiniMax H3 Load LoRA** | 加载 H3 LoRA，`auto`/`branch`/`fold`/`ref` 模式，可串联，自动 Tela 透传 + ComfyUI 回退。 |
+| **MiniMax H3 Two-Stage Sampler** | 内置 SelfLift 两阶段渐进分辨率采样。 |
+| **MiniMax H3 Preset Export / Local Preset Loader** | 导出预设（仅配置 / 含媒体）与加载本地预设。 |
+| **MiniMax H3 Omni Media-Bundle Prompt Bridge** | 把有序素材包交给 Prompt Rewriter Omni 后端改写提示词。 |
 
-<p align="center">
-  <img src="docs/images/creator-wecom.webp" alt="Creator WeCom contact card" width="360">
-</p>
+内部节点（缓存读写、音频恢复 / 填充、显存清理、进度、预览、输出裁剪等）随主节点自动接入，不需要手动连线。
 
-<p align="center">
-  Creator: <strong>Shi Xiongsong</strong><br>
-  <a href="https://space.bilibili.com/219572544?spm_id_from=333.40164.0.0">Bilibili</a>
-  ·
-  <a href="https://www.youtube.com/@shixiongsong">YouTube</a>
-</p>
+---
 
-## Feature timeline
+## 工作流示例
 
-- **2026-08** — Introduced the editable media timeline, reference orchestration, per-segment prompts, and the first finite long-video path.
-- **2026-09** — Added the all-in-one workflow, locked-original-audio avatars, bundled SelfLift two-stage sampling, low/high-resolution continuation, local presets, and native ComfyUI Loop nodes.
-- **2026-09-15** — Merged community [PR #9](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/pull/9), fixing Nodes 2.0 DOM-widget width synchronization. Thanks to `permissionnine9`.
-- **2026-10-08** — Merged community [PR #17](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/pull/17) (`spill-seg-offload`), adding per-segment frame eviction and optional FP16 merged-frame storage. Thanks to `FangZhangTNS`.
-- **2026-10-14** — Added **MiniMax H3 Low-Memory Segment Video Sampler** and its example workflow. It decodes, encodes, and releases each segment before encoded-video assembly; uploaded image/audio delete controls now stay clickable above drag surfaces.
-- **2026-12-19 (v0.9.0)** — Selective run now follows 搅拌手 (AIMixer) `segments` semantics end-to-end: only checked segments are re-sampled, unselected segments are filled from resolution-matched segment caches (or skipped, never failing the run), and their real audio is restored from the cached AV latent and frame-aligned for A/V sync. Added live per-segment progress (console log + timeline `GEN N` highlight) and a low-resolution per-segment generation preview in the monitor panel, plus slot-wise per-segment image/audio bins merged like `merge_indexed_refs`. Director-pack import now honours resolution and per-segment `continuityFromPrev`. Added a cache-clear button with confirmation. See [CHANGELOG.md](CHANGELOG.md) `[0.9.0]` for details.
-- **2026-12-16** — Upgraded internal Tela bridge and handoff patch to upstream Tela **`v0.5.22`** (`tela.dll` / `tela_*` C API, native UTF-8 Windows paths, CUDA Graph + PDL acceleration, Windows WDDM VRAM guardrails, unpruned Comfy-Org checkpoints, and `res_2s` sampler), while keeping backward compatibility with legacy `h3.dll`.
-- **2026-12-10** — Integrated internal Tela acceleration transparently for both one-stage and SelfLift two-stage (e.g. 6+2) sampling, including dynamic Drift-Control prefix masks, locked audio, and LoRA passthrough (with a new **MiniMax H3 Load LoRA** node plus automatic tracking for built-in ComfyUI LoRA loaders), with zero workflow changes and automatic fallback to native ComfyUI sampling.
+`example_workflows/` 下四个工作流：
 
-An editable reference-media timeline for ComfyUI's native **MiniMax H3 Reference to Video** workflow. It brings reference videos, paired soundtracks, fixed Guides, standalone images, and standalone audio into one compact editing surface.
+1. **全功能合一导演台**（推荐）——配好 Material Planner 的素材、时间窗和提示词即可运行，覆盖上述各类任务与多段长视频。
+2. **全功能合一低内存视频输出**——用低内存分段采样器，输出 `VIDEO` 直连 `SaveVideo`，适合更长 / 更高分辨率。
+3. **时间线规划 + Prompt 生成**——加 Omni Prompt Bridge，先让多模态模型理解有序素材再扩写 H3 提示词；需另装 [MiniMax-H3-Prompt-Rewriter-ComfyUI](https://github.com/pytraveler/MiniMax-H3-Prompt-Rewriter-ComfyUI)。
+4. **原生 Loop 有限分段示例**——用 ComfyUI 原生 `Start Loop / End Loop` 驱动拆分节点，便于在循环体内插入自定义处理。
 
-> Video-generation agents should read the [Chinese segmented long-video guide](docs/AGENT_LONG_VIDEO_GUIDE_CN.md).
+---
 
-## Highlights
-
-- Multi-clip timeline with move, trim, split, delete, snapping, and numeric positioning.
-- Independent reference width/height controls for every uploaded video. Sizes align to 32 pixels, reducing reference-latent work without changing the generated canvas; new uploads default to Editable Reference.
-- Only media intersecting the cyan generation range participates in the current reference or Guide plan.
-- Three per-clip modes: `Fixed Guide`, `Editable Reference`, and `Boundary Only`.
-- Native text-to-video: with no uploaded media and no segment windows, Finite Segment Sampling internally creates a standard empty H3 AV latent from the Global Prompt and current GEN duration. Manual windows extend the same path to long-form T2V.
-- Bound source audio follows video edits and can be disabled independently.
-- Silent low-resolution monitoring proxies up to `480×270 / 12fps`.
-- Multi-select, external file drop, deletion, and drag reordering for image/audio bins. The global
-  standalone image and audio libraries have no upload-count limit; each generated segment still follows
-  MiniMax H3's limit of at most 9 reference images and 3 reference audio clips.
-- Locked-original-audio mode for long-video digital humans and singing avatars, with segment-aware AV
-  latent locking and unchanged source-audio assembly.
-- Stable `<Picture N>`, `<Video N>`, and `<Audio N>` ordering from UI to H3 inputs.
-- Global and per-segment prompts: the global prompt is reused only when all segment prompts are empty; entering any segment prompt requires completing every segment and disables the global prompt.
-- Decode-time resizing to the node's `width × height` for VRAM protection.
-- Built-in two-stage sampling for every segment, including native low-resolution tail carry, learned H3 latent lifting, and high-resolution Drift-Control continuation; `comfyui-SelfLift` is not required.
-- Transparent internal Tela acceleration for one-stage and SelfLift two-stage sampling when a patched Tela runtime library is present, with `TELA_VRAM_BUDGET` support and automatic native fallback.
-- In both one-stage and two-stage reference-video generation, enabled Video Original Audio is automatically locked through the native AV path and restored as one continuous original waveform. Disabling it fixes the AV audio stream and final master to silence; an explicitly uploaded locked audio asset takes priority.
-- Segmented digital-human generation with locked source audio on the native AV mask/sigma path, preserving the soundtrack and lip-sync guidance through two-stage sampling.
-- Separate merged outputs for timeline soundtracks and standalone reference audio.
-- Timeline state is serialized into the ComfyUI workflow JSON.
-
-## Main long-video workflow nodes
-
-| Node | Purpose |
-| --- | --- |
-| **MiniMax H3 Material Planner** | Edits media and outputs a compact H3 plan plus an ordered Omni media bundle. |
-| **MiniMax H3 Omni Media-Bundle Prompt Bridge** | Sends the bundle to an installed Prompt Rewriter Omni backend and returns only `rewritten_prompt`. |
-| **MiniMax H3 Finite Segment Sampling** | Expands an acyclic graph for direct-latent continuation, masking, sampling, deduplication, and assembly. |
-| **MiniMax H3 Low-Memory Segment Video Sampler** | Decodes and encodes one segment at a time in ComfyUI's temporary folder, then joins encoded segments as `VIDEO`; no latent checkpoints or rerun state. |
-| **MiniMax H3 native-loop node set** | Splits segment selection, continuation preparation, sampling, and assembly for free composition inside ComfyUI `Start Loop / End Loop`. |
-| **MiniMax H3 Load LoRA** | Loads a MiniMax H3 LoRA onto `MODEL` (`auto`/`branch`/`fold`/`ref` modes, chainable) with automatic Tela passthrough and ComfyUI fallback. |
-| **MiniMax H3 Preset Export** | Connects to Material Plan or Segment Plan and saves configuration-only or complete media-bearing preset folders. |
-| **MiniMax H3 Local Preset Loader** | Finds local presets and feeds the Material Planner's new Import Preset input. |
-| **MiniMax H3 Timeline Director (Compatibility)** | Preserves the original all-in-one workflow and older saved workflows. |
-
-Long-video generation needs only **Material Planner Segment Plan → Finite Segment Sampling**. The Plan Encoder is also public now so native Loop workflows can place it explicitly inside the loop body.
-
-For long or high-resolution output, use **MiniMax H3 Low-Memory Segment Video Sampler** and connect its
-`Final Video` directly to `SaveVideo`. It never creates one full RGB-frame tensor: each decoded segment is
-immediately encoded to a temporary MP4 and released, then the encoded sources are joined. Segment files are
-removed after assembly, the final temporary file is cleaned when its VIDEO object is released, and stale
-24-hour spill folders are removed on the next run. See
-[the all-in-one low-memory workflow](example_workflows/MiniMaxH3全功能合一低内存视频输出工作流.json).
-
-### Local presets
-
-Preset Export supports `configuration` (timeline and creative settings only) and `complete` (also copies
-referenced video, image, and audio files). It creates an ordinary folder under
-`ComfyUI/output/MiniMaxH3_Presets/`; no ZIP is required. Copy that folder to the same location on another
-installation, refresh Local Preset Loader, and connect it to Material Planner's **Import Preset** input. The
-first run writes all media, segment timings, and per-segment assignments back into the planner UI. The loader
-can then be disconnected without losing the imported state. **Import preset** remains available for loading it
-into the UI immediately before a run.
-
-Presets intentionally omit workflows, model/LoRA selections, plugin versions, and ComfyUI versions. A complete
-preset materializes media into the fixed `ComfyUI/input/minimax_h3_timeline_director/presets/` subtree while
-leaving the shared preset folder unchanged.
-
-### Native ComfyUI Loop workflow
-
-The split nodes can drive ComfyUI's native generic loop. Connect **Initialize Segment Loop** state to
-`Start Loop.initial_iteration_value` and its count to `num_iterations`. Inside the loop, use
-`iteration_index → Select Loop Segment → Plan Encoder → Prepare Loop Segment`, then place either a
-normal sampler or the bundled H3 two-stage sampler and decode the result. Feed **Accumulate Loop Segment**
-state to both `End Loop.next_iteration_value` and `output_value`; connect `End Loop.outputs` to
-**Finish Segment Loop**. The legacy one-node Finite Segment Sampling path remains available for saved workflows.
-
-The split architecture avoids a ComfyUI dependency cycle:
-
-```text
-Material Planner ──Omni bundle──> Omni Prompt Bridge ──rewritten_prompt──> Plan Encoder
-       └────────────────────H3 plan─────────────────────────────────────> Plan Encoder
-```
-
-## Installation
+## 安装
 
 ```bash
 cd ComfyUI/custom_nodes
-git clone https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector.git
+git clone https://github.com/as36160686-andy/ComfyUI-MiniMaxH3-TimelineDirector.git
 ```
 
-Restart ComfyUI and search for `MiniMax H3`.
+重启 ComfyUI 后搜索 `MiniMax H3`。
 
-The two-stage runtime is bundled with this plugin; do not install `comfyui-SelfLift` separately. Two-stage sampling still requires a compatible MiniMax H3 latent-upscaler checkpoint under `ComfyUI/models/latent_upscale_models/`; the Material Planner lists models from that standard directory automatically.
+- 两阶段运行时已内置，**不要**另行安装 `comfyui-SelfLift`；两阶段采样仍需在 `ComfyUI/models/latent_upscale_models/` 放置兼容的 H3 latent upscaler 权重。
+- Tela 加速需要运行时库：Windows x64 预编译包与 Linux 源码构建说明见上游 [Releases](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/releases) 与 [tela](https://github.com/sfumato-ai/tela)；大二进制不入库，放到 `tela_runtime/director/tela.dll` 后重启。用 `TELA_VRAM_BUDGET` 限制显存，`TIMELINE_DIRECTOR_DISABLE_TELA=1` 强制原生采样做对比。
+- 源码 UI 为英文，简体中文通过 ComfyUI 官方本地化系统提供，切换语言后需重启或刷新前端。
 
-The source UI is English. Simplified Chinese is provided through ComfyUI's official localization
-system and follows the language selected in ComfyUI settings; restart or reload the frontend after
-changing the locale.
+**要求**：支持原生 MiniMax H3 节点的新版 ComfyUI（用 Guide 时还需 `MiniMaxH3AddGuide`）；MiniMax H3 Ref2VA 模型 + CLIP + 视频 VAE + 音频 VAE；Python 3.10+；用于低清预览代理的 `imageio-ffmpeg`。无额外 pip 依赖（PyAV / Pillow / NumPy / PyTorch / torchaudio / aiohttp / imageio-ffmpeg 由兼容的 ComfyUI 提供）。
 
-### Requirements
+---
 
-- A recent ComfyUI build with the native MiniMax H3 nodes; `MiniMaxH3AddGuide` is additionally required only when Guides are used.
-- MiniMax H3 Ref2VA model, CLIP, video VAE, and audio VAE.
-- Python 3.10 or newer.
-- ComfyUI's `imageio-ffmpeg` package for low-resolution preview proxies.
+## 基本使用
 
-No extra pip dependency is declared. The plugin uses PyAV, Pillow, NumPy, PyTorch, torchaudio, aiohttp, and imageio-ffmpeg normally included with a compatible ComfyUI installation.
+1. 设置 `width`、`height`、`generation_seconds`。
+2. 用工具栏或直接拖入添加视频 / 图片 / 音频。
+3. 移动、裁切或切分视频片段，把青色 GEN 区间放到要生成的区间。
+4. 为每段视频指定用途：`Fixed Guide`（按生成帧位置锁定重叠）、`Editable Reference`（作为 `<Video N>` 不硬锁原主体）、`Boundary Only`（只锁首尾重叠帧）。
+5. 按需要开关配对原声；用「选段运行」只重采样勾选段，其余走缓存。
+6. 核对底部引用标签后运行。
 
-## Example workflows
+视频按与 GEN 区间的交集从左到右编号；独立图片 / 音频按可见箱顺序编号，拖拽排序会立即更新 H3 顺序。
 
-The plugin ships four example workflows: the normal all-in-one entry point, low-memory long-video output, Omni prompt expansion, and finite-segment generation with ComfyUI's native Loop nodes.
+**选段运行提示**：本插件以完整时间线为拼接目标。若未勾选段没有当前分辨率的缓存，该段会被跳过（成片可能短于完整时间线），不会中断整轮。想得到完整时间线，先全选跑一次建立全部段缓存，之后再选段运行即可快速拼接。生成日志会打印当前段号，时间线 `GEN N` 同步高亮。
 
-### 1. All-in-One Full Timeline Director (recommended)
+---
 
-[Download workflow](example_workflows/MiniMaxH3全功能合一完全体导演台工作流.json)
+## 分段续写与无限长视频
 
-This is the **all-task, lightweight, no-rewiring** workflow. Configure only the Material Planner's media, time windows, and prompts to run:
+按重叠段生成长视频：把上一段的收尾镜作为下一段开场 Guide，重叠区写成下一段的 `Shot 1` 再展开新内容，拼接时去掉后段重复的 Guide 区间。完整流程见 [中文 Agent 指南](docs/AGENT_LONG_VIDEO_GUIDE_CN.md)。
 
-- Text-to-video with no media, as one segment.
-- Long-form text-to-video with no media and multiple segments.
-- Single-segment image-reference generation.
-- Multi-segment image-reference generation.
-- Single-segment image-and-audio reference generation.
-- Multi-segment image-and-audio generation and digital-human lip sync.
-- Single-segment editable-video reference, character replacement, and motion transfer.
-- Manually segmented long-video reference generation, character replacement, motion transfer, and final AV assembly.
+有限分段直接续接把上一段采样得到的 AV latent 尾帧直接带入下一段开场，避免 RGB 解码 / 重编码往返；Drift-Control 常开、无用户档位选择器。请求的重叠帧会向下对齐到 H3 合法时间网格（如 24→22、48→39），同一实际值驱动 latent 续接、解码裁切与拼接。掩码同时适配对齐后重叠区的视频 token 数与采样器的 sigma 调度（含 4 步 / 8 步加速）；音频续接时最后 8 个 audio-latent tick 用半余弦 Soft AV 掩码释放到新生成声音。所有段使用采样节点上显示的同一个 seed。
 
-Connect the Material Planner's **Segment Plan** directly to **MiniMax H3 Finite Segment Sampling**. With no uploaded media it creates an empty AV latent; with references it encodes each segment's assigned media. Drag GEN windows to define duration and seam overlap, reuse one Global Prompt, or enter complete per-segment prompts. The plugin handles legal-frame alignment, Drift-Control, Soft AV, overlap removal, tail trimming, and final assembly.
+Drift-Control AV 改编自 [ComfyUI-MiniMaxH3-Contex-Loop](https://github.com/ethanfel/ComfyUI-MiniMaxH3-Contex-Loop)（GPL-3.0），仍属实验特性，适用于同镜长链对比。
 
-> The plugin does not auto-segment by reference-media duration or infer whether character identity should continue. Segment ranges, overlaps, and assignments are explicitly controlled on the timeline. For character replacement, use **Editable Reference** in most cases.
+---
 
-### 2. All-in-One low-memory video output
+## 测试
 
-[Download workflow](example_workflows/MiniMaxH3全功能合一低内存视频输出工作流.json)
+`tests/` 下含 8 个 Node 守护测试与若干 smoke 脚本，覆盖选段决策、缓存填充、音频帧对齐、进度 / 预览上报、分段素材按槽合并、素材槽位分配与窗口逻辑：
 
-This keeps the complete Material Planner and the same one-/two-stage seam logic, but uses **MiniMax H3 Low-Memory Segment Video Sampler**. Every finished segment is decoded, encoded to temporary video, and released immediately; the node sends `VIDEO` directly to `SaveVideo`, making it suitable for longer or higher-resolution runs.
+```bash
+cd tests && for f in *.test.mjs; do node "$f" || break; done
+```
 
-### 3. Timeline planning with Prompt generation
+---
 
-[Download workflow](example_workflows/MiniMax_H3时间规划+Prompt提示词生成.json)
+## English
 
-This variant adds the **MiniMax H3 Omni Media-Bundle Prompt Bridge**, allowing Prompt Rewriter Omni to inspect ordered images, videos, and audio before expanding an H3 prompt. Use it when multimodal material understanding should precede H3 generation.
+An editable reference-media timeline for ComfyUI's MiniMax H3 Reference-to-Video workflow. One graph covers text-to-video, image/audio reference, video editing, character replacement, motion transfer, digital humans, and segmented long videos.
 
-> This workflow requires [MiniMax-H3-Prompt-Rewriter-ComfyUI](https://github.com/pytraveler/MiniMax-H3-Prompt-Rewriter-ComfyUI). Follow that project for model, quantization, and VRAM requirements.
+**V9.0 (0.9.0)** aligns selective run with AIMixer's `segments` decision architecture: only checked segments are re-sampled; unchecked segments fall back to resolution-matched cache → stale cache → source passthrough → skip (never fail the run). It restores real audio from cached AV latents with per-segment frame alignment (fixing dropped audio and A/V drift), adds live per-segment progress (`GEN N` timeline highlight) and low-resolution preview, merges per-segment image/audio bins by slot like `merge_indexed_refs`, and honours resolution plus per-segment `continuityFromPrev` on director-pack import. See [CHANGELOG.md](CHANGELOG.md) `[0.9.0]` and the [Chinese README](README.md) for full details.
 
-### 4. Native Loop finite-segment example
+Companion skill: [xiaoneng-duanju v1.6.59](https://github.com/as36160686-andy/xiaoneng-duanju). Upstream project: [Songssx/ComfyUI-MiniMaxH3-TimelineDirector](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector).
 
-[Download workflow](example_workflows/MiniMaxH3原生Loop有限分段示例工作流.json)
+---
 
-This workflow combines the split segment nodes with ComfyUI's native `Start Loop / End Loop`, making it easy to insert custom processing inside the loop body. It is shipped as a read-only example and retains the user's original configuration.
+## 致谢
 
-## Basic usage
+- [facok/comfyui-SelfLift](https://github.com/facok/comfyui-SelfLift)：SelfLift 渐进分辨率采样，本插件针对 H3 AV latent、原生音频 mask/sigma 锁定、两阶段续接与接缝做了深度适配并内置运行时。
+- [sfumato-ai/tela](https://github.com/sfumato-ai/tela)：高性能 H3 引擎，本插件通过 [tela_handoff.patch](tela_handoff.patch) 扩展其请求 API 以支持两阶段边界交接与动态 Drift-Control 前缀掩码。
+- [LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler](https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler)：H3 latent upscaler 兼容性参考。
+- [MiniMax-AI/MiniMax-H3](https://github.com/MiniMax-AI/MiniMax-H3)：官方模型与提示词指南。
+- 感谢 ComfyUI 原生 MiniMax H3 与 Guide 节点的维护者。
 
-1. Set `width`, `height`, and `generation_seconds`.
-2. Add video, image, and audio files using the toolbar or direct file drop.
-3. Move, trim, or split video clips, then place the cyan range over the interval to generate.
-4. Select a purpose for each video:
-   - `Fixed Guide` anchors the overlap at its generated-frame positions.
-   - `Editable Reference` sends it as `<Video N>` without hard-locking the original subject.
-   - `Boundary Only` anchors only the first and last overlap frames.
-5. Enable or disable paired video soundtracks as needed.
-6. Verify the reference labels at the bottom and run the connected encoder or prompt workflow.
-
-Videos are numbered left-to-right by their intersections with the cyan range. Standalone images and audio follow their visible bin order; drag reordering immediately updates the underlying H3 order.
-
-## Segmented long-video generation
-
-Generate long videos in overlapping segments. Use the previous segment's final shot as the next segment's opening Guide, and describe that overlap as `Shot 1` before new content. When assembling segments, remove the repeated Guide interval from the later segment. See the [Chinese agent guide](docs/AGENT_LONG_VIDEO_GUIDE_CN.md) for the full procedure.
-
-### Finite direct-latent continuation
-
-Finite sampling carries the previous sampled AV latent tail directly into the next opening and
-avoids an RGB decode/re-encode round trip. Drift-Control is always active and has no user-facing mode
-selector. The requested overlap is aligned down to H3's legal temporal grid (for example, 24 becomes
-22 and 48 becomes 39), and that same actual value drives latent carry, decoded trimming, and assembly.
-The mask adapts both to the aligned overlap's video-token count and to the connected sampler's sigma
-schedule, including accelerated 4-step and 8-step schedules. It dynamically re-noises only the disposable video prefix while keeping the seam-side
-latent clean. When audio continuation is enabled, the carried overlap stays exact until its final eight
-audio-latent ticks, where a half-cosine Soft AV mask releases it into newly generated sound. Assembly
-replaces the preceding audio tail with this incoming Soft AV overlap so the transition is retained in the final output. All segments use
-exactly the seed shown on the sampling node. The old generic-loop helper nodes and PR #15923 dependency
-have been removed.
-
-Drift-Control AV is adapted from
-[ComfyUI-MiniMaxH3-Contex-Loop](https://github.com/ethanfel/ComfyUI-MiniMaxH3-Contex-Loop)
-under GPL-3.0. It remains experimental and is intended for same-shot long-chain comparisons.
-
-## Credits
-
-- Special thanks to [facok/comfyui-SelfLift](https://github.com/facok/comfyui-SelfLift) for the SelfLift progressive-resolution sampling technology. This plugin deeply adapts that work for MiniMax H3 AV latents, native audio mask/sigma locking, low- and high-resolution long-video continuation, and seam handling, and bundles the required runtime.
-- Thanks to [sfumato-ai/tela](https://github.com/sfumato-ai/tela) for the high-performance MiniMax H3 engine; this plugin extends its packed request API via [tela_handoff.patch](tela_handoff.patch) for two-stage SelfLift boundary handoff and dynamic Drift-Control prefix masks.
-- MiniMax H3 learned latent-upscaler compatibility references [LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler](https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler).
-- The Omni bridge and prompt-generation workflow reference and adapt [pytraveler/MiniMax-H3-Prompt-Rewriter-ComfyUI](https://github.com/pytraveler/MiniMax-H3-Prompt-Rewriter-ComfyUI).
-- See [MiniMax-AI/MiniMax-H3](https://github.com/MiniMax-AI/MiniMax-H3) for the official model and prompt guidance.
-- Thanks to the maintainers of ComfyUI's native MiniMax H3 and Guide nodes.
-
-## License
+## 许可证
 
 [GPL-3.0](LICENSE)
