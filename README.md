@@ -145,25 +145,15 @@ An editable reference-media timeline for ComfyUI's MiniMax H3 Reference-to-Video
 
 **V9.0 (0.9.0)** aligns selective run with AIMixer's `segments` decision architecture: only checked segments are re-sampled; unchecked segments fall back to resolution-matched cache → stale cache → source passthrough → skip (never fail the run). It restores real audio from cached AV latents with per-segment frame alignment (fixing dropped audio and A/V drift), adds live per-segment progress (`GEN N` timeline highlight) and low-resolution preview, merges per-segment image/audio bins by slot like `merge_indexed_refs`, and honours resolution plus per-segment `continuityFromPrev` on director-pack import. See [CHANGELOG.md](CHANGELOG.md) `[0.9.0]` and the [Chinese README](README.md) for full details.
 
-Companion skill: [xiaoneng-duanju v1.6.59](https://github.com/as36160686-andy/xiaoneng-duanju). With thanks to [@Songssx](https://github.com/Songssx) (upstream timeline director), [@AIMixer](https://github.com/AIMixer) (whose `segments` architecture V9.0 aligns with), and [@wjluoxiao](https://github.com/wjluoxiao).
+Companion skill: [xiaoneng-duanju v1.6.59](https://github.com/as36160686-andy/xiaoneng-duanju). Thanks to [@Songssx](https://github.com/Songssx), [@AIMixer](https://github.com/AIMixer), and [@wjluoxiao](https://github.com/wjluoxiao).
 
 ---
 
 ## 致谢
 
-本分支站在以下三位作者的肩上，在此谨致谢意：
-
-- [@Songssx](https://github.com/Songssx) — [ComfyUI-MiniMaxH3-TimelineDirector](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector) 原作者，本分支的上游。可编辑参考素材时间线、两阶段采样与 Tela 加速的核心设计均源自该项目。
-- [@AIMixer（AI 搅拌手）](https://github.com/AIMixer) — [ComfyUI_MiniMaxH3_Director](https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director) 作者。V9.0 的选段运行语义、`segments` 决策架构与按槽合并分段素材的实现，均以搅拌手导演台为对齐基准。
-- [@wjluoxiao（啦啦啦的小黄瓜）](https://github.com/wjluoxiao) — [XB_ToolBox](https://github.com/wjluoxiao/XB_ToolBox) 作者，感谢其在 ComfyUI 工具链上的分享与帮助。
-
-同时感谢以下开源项目与维护者：
-
-- [facok/comfyui-SelfLift](https://github.com/facok/comfyui-SelfLift)：SelfLift 渐进分辨率采样，本插件针对 H3 AV latent、原生音频 mask/sigma 锁定、两阶段续接与接缝做了深度适配并内置运行时。
-- [sfumato-ai/tela](https://github.com/sfumato-ai/tela)：高性能 H3 引擎，本插件通过 [tela_handoff.patch](tela_handoff.patch) 扩展其请求 API 以支持两阶段边界交接与动态 Drift-Control 前缀掩码。
-- [LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler](https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler)：H3 latent upscaler 兼容性参考。
-- [MiniMax-AI/MiniMax-H3](https://github.com/MiniMax-AI/MiniMax-H3)：官方模型与提示词指南。
-- 感谢 ComfyUI 原生 MiniMax H3 与 Guide 节点的维护者。
+- [@Songssx](https://github.com/Songssx) — ComfyUI-MiniMaxH3-TimelineDirector 啦啦啦的小黄瓜
+- [@AIMixer](https://github.com/AIMixer) — ComfyUI_MiniMaxH3_Director AI搅拌手
+- [@wjluoxiao](https://github.com/wjluoxiao) — XB_ToolBox 机智罗_LX
 
 ## 许可证
 
