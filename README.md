@@ -6,7 +6,7 @@
 - 配套 skill：[xiaoneng-duanju v1.6.59](https://github.com/as36160686-andy/xiaoneng-duanju) — 从剧本产出八提示词与 `.mmxpack.zip` 导演包，导入本导演台即可生成。
 - 上游项目：[Songssx/ComfyUI-MiniMaxH3-TimelineDirector](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector)。本仓库是在其基础上的本地改造分支，重点在选段运行语义、音画同步与可观测性。
 
-[简体中文](README_CN.md) · [English](#english)
+[简体中文](README_CN.md) · [English](README_EN.md)
 
 ---
 
@@ -141,11 +141,7 @@ cd tests && for f in *.test.mjs; do node "$f" || break; done
 
 ## English
 
-An editable reference-media timeline for ComfyUI's MiniMax H3 Reference-to-Video workflow. One graph covers text-to-video, image/audio reference, video editing, character replacement, motion transfer, digital humans, and segmented long videos.
-
-**V9.0 (0.9.0)** aligns selective run with AIMixer's `segments` decision architecture: only checked segments are re-sampled; unchecked segments fall back to resolution-matched cache → stale cache → source passthrough → skip (never fail the run). It restores real audio from cached AV latents with per-segment frame alignment (fixing dropped audio and A/V drift), adds live per-segment progress (`GEN N` timeline highlight) and low-resolution preview, merges per-segment image/audio bins by slot like `merge_indexed_refs`, and honours resolution plus per-segment `continuityFromPrev` on director-pack import. See [CHANGELOG.md](CHANGELOG.md) `[0.9.0]` and the [Chinese README](README.md) for full details.
-
-Companion skill: [xiaoneng-duanju v1.6.59](https://github.com/as36160686-andy/xiaoneng-duanju). Thanks to [@Songssx](https://github.com/Songssx), [@AIMixer](https://github.com/AIMixer), and [@wjluoxiao](https://github.com/wjluoxiao).
+The full English version of this README is maintained in [README_EN.md](README_EN.md) (English is the source language of the plugin's in-app UI; Simplified Chinese is also provided through ComfyUI's official localization system). The companion skill is [xiaoneng-duanju v1.6.59](https://github.com/as36160686-andy/xiaoneng-duanju). Thanks to [@Songssx](https://github.com/Songssx), [@AIMixer](https://github.com/AIMixer), and [@wjluoxiao](https://github.com/wjluoxiao).
 
 ---
 

@@ -1,6 +1,6 @@
 # ComfyUI MiniMax H3 时间线导演台
 
-简体中文 · [English](README.md)
+简体中文 · [English](README_EN.md)
 
 首选入口是 [**MiniMaxH3 全功能合一完全体导演台工作流**](example_workflows/MiniMaxH3全功能合一完全体导演台工作流.json)：
 一套轻量工作流同时覆盖文生视频、参考图生视频、参考音频驱动、视频编辑、人物替换、动作迁移、数字人以及手动分段长视频生成，无需为不同任务更换节点图。
