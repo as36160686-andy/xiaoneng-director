@@ -1,0 +1,37 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+*.log
+.DS_Store
+.idea/
+.vscode/
+
+# Keep generated and source media out of the Git repository.
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.avi
+*.mp3
+*.wav
+*.flac
+*.m4a
+*.aac
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+preview_cache/
+tela_runtime/
+proxies/
+temp/
+
+# Local edit backups (not part of the released source)
+_backup_*/
+_bak_*/
+*_bak_*/
+*_bak_*
+*.bak_*
+*.bak
+_jobs_*.json

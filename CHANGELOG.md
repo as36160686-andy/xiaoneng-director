@@ -1,0 +1,268 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This project is released under GPL-3.0.
+
+## [0.9.0] - 2026-12-19
+
+### Changed
+
+- Removed the explanatory/hint text added to the node UI in earlier changes: status-bar progress wording (`genRunning`/`genFinish`), generation-preview captions (`genPreviewLabel`/`genPreviewTime`), the long selective-run description and its tooltips (`runSelectionHint`, `selectAllSegmentsHint`, `runSelectionStatus`, `clearCacheHint`). The underlying features are untouched: the timeline `GEN N` highlight/glow, the advancing progress bar, the generated preview image, the clear-cache button with its confirmation dialog, RUN/SKIP badges and console progress logs still work. Status bar text is now blanked during a run while the progress bar keeps advancing. Removed the matching keys from `TIMELINE_EN` and both EN/ZH locales; updated `tests/segment_progress.test.mjs` and `tests/segment_preview.test.mjs` to assert the text keys are gone. Backup before change: `_bak_20261219_142605_rmhinttext`.
+
+### Added
+
+- Per-segment image/audio bins are now a real generation input, merged by slot with 搅拌手 (AIMixer) `director.plan.merge_indexed_refs` semantics. Previously `minimax_h3_timeline_director.py::_timeline_for_prompt_index` explicitly discarded the segment bins ("Segment-level material bins are no longer a generation input") and passed the whole independent library through to every segment. Now a segment's bin overrides the matching slot of the independent library (bin drag order = slot index) while every other slot keeps its independent asset in upload order, so `<Picture N>` / `<Audio N>` stay stable for everything not overridden and an empty bin changes nothing. Stale bin ids are ignored, ids beyond the slot limit may fill earlier slots, and locked soundtrack slots (`audioMode=locked`) are excluded from the merge so the locked audio stays continuous across segments. Front-end tag counts mirror the same slot merge. Added `tests/segment_ref_merge.test.mjs` (source guards + behavioural merge checks) and updated `tests/prompt_asset_assignment.test.mjs`, which was still asserting the old passthrough semantics. Backup before change: `_bak_20261219_140845_segreffmerge`.
+- Per-segment low-resolution generation preview, reusing the existing "低清视频监看" panel (mirrors 搅拌手 `report_director_segment_preview` → `minimax_director_preview` → live-sample panel). New internal pass-through node `MiniMaxH3SegmentPreviewPush` is spliced right after each segment's `VAEDecode`: on execution it evenly samples up to 16 frames, shrinks to ≤480px, encodes a looping animated WebP (single frame → JPEG) and broadcasts `minimax_h3_timeline_preview` over WebSocket; preview failures never fail the run. Front end adds a generated-preview `<img>` to the monitor panel, listens for the event, and shows the just-generated segment while pausing the source-video preview and hiding the play button; `clearGenPreview` restores source-video preview on `finish` or queue end/cancel, and `updatePreview` yields while a generation preview is active. Added `tests/segment_preview.test.mjs` (source guards + frame-sampling math). Backup before change: `_bak_20261219_132939_genpreview`.
+- Live per-segment generation progress, matching 搅拌手 (AIMixer) `report_director_progress`. The finite-plan sampler expands into a static acyclic graph (`enable_expand`), so progress cannot be reported while the plan is composed — it must be reported by a node ComfyUI actually executes. New internal pass-through node `MiniMaxH3SegmentProgress` is spliced into every segment's execution chain (before sampling for checked segments, after cache load for cache-filled segments) plus a final `finish` node on the output chain; on execution it prints `[H3生成进度] 正在生成第 N/M 段 · …` to the console and broadcasts `minimax_h3_timeline_progress` over WebSocket. Front end listens for the event, lights up/flashes the corresponding timeline `GEN N` badge (`gen-running` CSS glow animation) and writes the segment into the status bar/progress bar (`genRunning`/`genFinish`, EN/ZH locales); the highlight clears on `finish` or when the queue ends/gets cancelled. Added `tests/segment_progress.test.mjs` (source guards). Backup before change: `_bak_20261219_125028_segprogress`.
+
+### Fixed
+
+- Selective run no longer drops previously rendered segments' audio, and long videos no longer drift out of A/V sync. Two root causes, both found by diffing against 搅拌手 (AIMixer) `director/executor_core.py` 1865–1912 (cache fill via `load_segment_audio`) and `director/audio_export.py` 441–494 (`_merge_generated_segment_audios`): **(1)** unselected/cache-filled segments were wired to `MiniMaxH3SegmentAudioFill`, which produced an all-zero silent waveform — so after checking only a few segments, the audio of every cached segment vanished. The audio track actually travels inside the cached AV latent (nested video+audio), so it was being discarded. **(2)** each segment's raw `VAEDecodeAudio` sample count was concatenated as-is and the audio head was trimmed in a different place than the picture (`AudioTrimTail` trimmed the *previous* segment's tail while finalize trimmed the *current* segment's picture head), so per-segment rounding and mismatched sample rates (generated audio often 32 kHz vs. 44.1 kHz silence fill) accumulated into visible A/V drift on long videos. Fix: new internal node `MiniMaxH3SegmentAudioRestore` decodes the real audio from every segment's AV latent (freshly sampled or disk-cached), resamples all pieces to one 44.1 kHz rate, aligns mono→stereo, then pads/trims to the exact picture frame count (`round(out_frames/24*sr)`) with the *same* overlap-head trim as the picture. The main loop now routes all segments through this node, wires `trim_audio_head=False` in finalize (no double trim), and removes the per-join `AudioTrimTail`; the final whole-timeline `OutputTrim` alignment is retained for the no-skip path (matching 搅拌手's `frame_count=total_frames` final trim). Unselected segments with no audio stream still fall back to silence. Added `tests/segment_audio_sync.test.mjs` (source guards + numeric frame-alignment mirror); refreshed the stale `tests/segment_selective_run.test.mjs` to assert the current 搅拌手 cache-fill/skip semantics. Backup before change: `_bak_20261219_123400_audiosync`.
+- Selective run now fully implements the 搅拌手 (AIMixer) `segments` **decision architecture** (not a partial copy). The previous version stopped force-sampling unselected segments but then **hard-errored** with `ValueError: Segment N has no cache at the current resolution` whenever an unchecked segment lacked a cache — after a cache clear, checking only segment 1 failed the entire run, contradicting the "selective run + cache stitching" promise. Re-read the official source end-to-end (`director/executor_core.py` 1798–1945): selected segments are re-sampled; unselected segments fall back exact cache → stale cache → source passthrough → **skip the slot (`do not fail the run`)**, and the output is the stitched timeline of participating segments only (may be shorter than the full timeline). Ported this architecture to the graph-builder (compose-time) design: at composition time, an unchecked segment with no resolution-compatible cache is **skipped** — no nodes are built for it, it is not re-sampled, and it does not fail the run. Remaining segments are stitched by `compose_index` (participating-segment position) so overlap trimming and continuation chain correctly across gaps; when a sampled segment's previous participating slot was skipped, continuity degrades to an independent start (matches 搅拌手 skipping inter-segment guidance past a passthrough/no-cache slot). When any segment is skipped, `OutputTrim` and the locked/silent audio master are bypassed (a shorter stitched output would otherwise fail the frame-count trim or get an over-long soundtrack). When no segments are skipped, behaviour is unchanged: complete timeline, full-duration trim and audio master. EN/ZH UI hints updated to the skip semantics. Logic simulation covers: only-seg-1 with empty cache (resample [1], skip [2..12], no error), partial caches, resolution-mismatched cache (skip, never crash), full cache (complete timeline). Backup before change: `_bak_20261219_1109xx`.
+- Selective run now strictly honors the 搅拌手 (AIMixer) `segments` semantics: **only checked segments are re-sampled; unselected segments are NEVER force-sampled**. A previous change had added an "auto-resample when no cache exists at the current resolution" rule in the composition stage; after clearing the cache, checking only segment 1 caused segments 2–12 to be silently re-sampled (full-film run), violating the core "run only selected" promise. Verified against the official AIMixer source (`director/executor_core.py`): `run_list = sorted(run_indices)` iterates only selected segments, with the explicit comment "never force-sample unselected segments"; unselected segments are filled at merge/export time from cache (exact → stale) or source passthrough, and skipped (not re-sampled) if neither exists. The composition decision now uses `is_selected = index in selected_set` as the sole criterion; unselected segments always go through `MiniMaxH3SegmentIndexCacheLoad` (3-tier cache fallback + resolution check) and report a clear error if no cache exists instead of silently re-sampling. Status report and EN/ZH UI hints updated. Backup before change: `_bak_20261219_105424`.
+- SelfLift two-stage sampling no longer fails with `ValueError: SelfLift requires the standard Euler sampler` under ComfyUI 0.49. The old check used Python object identity (`sampler.sampler_function is comfy.k_diffusion.sampling.sample_euler`), which breaks when ComfyUI's v3 io SAMPLER plumbing / dynamic-subgraph execution or accelerator wrappers re-bind the Euler kernel: the function is still standard Euler but is a different object. `_validate_sampling` now accepts Euler by identity **or** by its stable canonical name `__name__ == "sample_euler"`, while still rejecting non-Euler kernels and `s_churn != 0`. Added an info log with the resolved kernel/identity/name for diagnosis. Backup before change: `_backup_selflift_20261218_2230/`.
+- Director-pack import now lays out inter-segment guide overlap following the director-pack convention, defaulting to 39 frames (an H3-legal 5+17n window). Previously `_map_director_pack` stacked segments flush (overlap 0), so imported packs had hard cuts instead of continuation guides. The overlap is read from the pack's `output.continuityOverlapFrames` / `continuity_overlap_frames` when present (default 39), snapped down to the nearest legal frame count and capped by the shorter adjoining segment; the applied value is stored as `state.guideOverlapFrames` so re-export preserves the seams. **v2**: per-segment `continuityFromPrev` field is now honoured — when a pack declares this field (True/False) on a segment, the import respects it instead of applying the global overlap uniformly. This fixes the「所有段落都有段间引导」bug where character-change seams (e.g. 柳生→青狐) incorrectly received guide overlap. Packs without the field fall back to the uniform behaviour (backward-compatible). Test: `smoke_pack_guide.py` (added per-seg continuityFromPrev test case).
+- Complete rewrite of「选择运行」to fully match AI搅拌手 (AIMixer/ComfyUI_MiniMaxH3_Director) `segments` semantics: only checked segments are re-sampled; unchecked segments are filled from a stable per-segment-index disk cache (`seg_XXXX.pt`), and the output is always the **complete timeline** — not just the checked segments. Key changes:
+  - **New `MiniMaxH3SegmentIndexCacheLoad` node**: loads an unselected segment's latent from `seg_{index:04d}.pt` by segment position only, so it works across runs even after prompt/material edits.
+  - **New `MiniMaxH3SegmentAudioFill` node**: generates a duration-matched silent audio waveform for unselected segments, keeping the `AudioConcat` chain frame-aligned.
+  - **`MiniMaxH3SegmentLatentCacheSave` dual-write**: every sampled segment now writes both a content-fingerprint file (exact reuse) and a per-index file (cross-run fill).
+  - **Segment loop iterates all segments**: the loop covers every segment in the timeline. Selected segments go through the full encode→continue→sample→cache-save path; unselected segments load from the index cache. `iteration` uses the original segment index (not a re-indexed `seq`), so overlap trimming and continuation are correct for every segment position.
+  - **Output trim and audio master restored for selective runs**: `MiniMaxH3FiniteOutputTrim`, `MiniMaxH3LockedAudioMaster`, and `MiniMaxH3SilentAudioMaster` now run unconditionally, so the output is always the full source-media duration regardless of which segments were checked.
+  - **Status report updated**: reports which segments were re-sampled vs. disk-filled, and confirms the output is the complete timeline.
+
+### Changed
+
+- Add automatic segment-boundary VRAM/RAM cleanup to `MiniMaxH3FiniteSegmentSampler`, modelled on AI搅拌手's `XB_VRAM_Cleanup`. An internal passthrough node runs between segments (after finalize, before the next continuation): `gc.collect()` + `soft_empty_cache()` + DynamicVRAM/comfy-aimdo VBAR watermark reset. Controlled by env `H3_SEGMENT_CLEANUP` = `off` | `light` (default) | `full`; `full` additionally calls `unload_all_models()` for maximum reclaim at the cost of a model reload per segment. Latent data is passed through unchanged.
+- Raised independent reference limits to 30 images and 20 standalone audios (from 9 / 3) across the timeline director backend/UI and the MiniMax H3 Autogrow node inputs. Locked audio still takes no ordinal. Note: higher counts increase VRAM use at encode time; 8 GB GPUs should scale back in practice.
+- Independent reference materials are now global across all segments: a segment prompt's `<Picture N>` / `<Audio N>` addresses the Nth asset in the global library, and segment-level material bins no longer affect generation. Removed the prompt→segment auto-assignment and its "Reassign from prompts" button.
+
+### Added
+
+- Add a **Clear cache** button to the timeline director toolbar (next to Export Pack). Clicking it queries `POST /minimax_h3_timeline/cache/stats`, then asks for confirmation showing the number of segment cache files and their total size; only after confirmation does it call `POST /minimax_h3_timeline/cache/clear` to delete all top-level `*.pt` segment caches (`seg_XXXX.pt` index caches plus content-hash caches), reset the in-memory fallback cache indexes, and report how many files were removed and how much space was freed. Backup subdirectories (e.g. `_polluted_backup_*`) are never touched. After a clear, the next selective run re-samples every segment, rebuilds both cache files, and stitches the complete timeline with inter-segment guides. EN/ZH strings added, and the stale selective-run hint (which still claimed unchecked segments were never generated) is corrected to match the actual 搅拌手 semantics. Backup before change: `_bak_20261219_102802`.
+- Add a "Select all" checkbox in the segment panel: checking it runs every segment, clearing it caches every segment; the checkbox shows a partial state when only some segments are selected.
+- Upgrade internal Tela bridge (`tela_handoff.py`) and `tela_handoff.patch` to upstream Tela `v0.5.22` (`tela.dll` / `libtela.so` and `tela_*` C API with native UTF-8 Windows paths, CUDA Graph + PDL, Windows WDDM VRAM guardrails, unpruned Comfy-Org checkpoints, and `res_2s` sampler support) while maintaining backward compatibility with legacy `h3.dll` (`v0.5.18`).
+- Add transparent internal Tela acceleration (`tela_handoff.py` and `tela_handoff.patch`) for MiniMax H3 one-stage and SelfLift two-stage (e.g. 6+2) sampling, preserving Drift-Control dynamic prefix masks, Soft AV audio continuation, and locked audio without changing existing example workflows. Falls back automatically to native ComfyUI sampling when Tela is unavailable or unsupported model patches are active; supports `TELA_VRAM_BUDGET`, `TIMELINE_DIRECTOR_TELA_LIB`, and `TIMELINE_DIRECTOR_DISABLE_TELA=1`.
+- Add `MiniMaxH3LoraLoader` (**MiniMax H3 Load LoRA**) supporting Tela `auto`/`branch`/`fold`/`ref` modes (auto-promoting adapter-override LoRAs like Acc-8Step/pi-H3 to `fold`) and multi-LoRA chaining, plus automatic Tela LoRA passthrough for ComfyUI's built-in `LoraLoader` and `LoraLoaderModelOnly`.
+- Add independent per-video reference width and height controls. Values are aligned to H3's 32-pixel grid and flow through reference-video and Guide decoding without changing the generated-video canvas.
+- Add a low-memory finite segment VIDEO sampler that encodes each decoded segment to ComfyUI's temporary directory and joins encoded sources without retaining the full RGB timeline. It saves no latent checkpoints and cleans temporary spill files.
+- Add a matching all-in-one low-memory example workflow that connects the sampler's `VIDEO` output directly to `SaveVideo`.
+- Add local configuration-only and complete-media preset folders, a preset browser/loader node, an export node accepting either Material Plan or Segment Plan, and an editable preset-import input on Material Planner.
+- Persist an executed preset back into the Material Planner UI so imported materials, segment timing, prompts, and assignments remain editable after disconnecting the loader.
+- Add a native ComfyUI `Start Loop` / `End Loop` workflow path with public nodes for loop-state initialization, per-iteration segment selection, continuation preparation, overlap-aware accumulation, and final output resolution.
+- Expose per-segment two-stage settings so native Loop workflows can freely choose ordinary sampling, the bundled H3 two-stage sampler, previews, saves, or custom processing inside the loop body.
+
+### Changed
+
+- New video uploads default to Editable Reference. Remove the Material Planner's Global Prompt textarea in favor of the per-segment prompt editors while retaining old serialized prompt data for workflow compatibility.
+- Make the H3 Plan Encoder and bundled H3 Two-Stage Sampler visible for explicit native Loop workflow construction.
+- Keep the original Finite Segment Sampler as a backward-compatible one-node workflow path.
+
+### Fixed
+
+- Resolve `<Picture N>` / `<Audio N>` placeholders into each segment's reference slots on workflow reload, director-pack/preset import and new asset upload (previously only while typing a prompt), and add an explicit "Reassign from prompts" button in the segment panel. Manual drops are preserved unless a prompt is edited or reassign is clicked.
+- Keep uploaded image/audio removal controls above thumbnails and drag surfaces so their delete buttons remain clickable.
+- Reset the active segment before applying imported preset widget values, allowing repeated imports when the next preset has fewer segments than the previous one.
+- Prefer and auto-repair selection to a structurally compatible MiniMax H3 latent upscaler when the shared model directory also contains LTX upscalers; reject incompatible checkpoints before low-resolution sampling and report the selected filename clearly.
+- [spill-seg-offload] Evict per-segment decoded frames and the superseded accumulated tensor after merge in FiniteSegmentFinalize; sampled latent, merged output and audio untouched. Prevents RAM OOM on long multi-segment sampler jobs. Set H3_MERGED_FP16=1 to store merged frames in float16 (halves retained bytes; blind-tested, no perceivable difference).
+
+## [Unreleased]
+
+## [0.8.0] - 2026-09-17
+
+### Added
+
+- Bundle the MiniMax H3 progressive-resolution runtime so two-stage segmented generation works without a separate `comfyui-SelfLift` installation.
+- Support locked-audio long-video digital humans through the native AV mask/sigma path while preserving low- and high-resolution continuation state between segments.
+- Add Material Planner controls for enabling two-stage sampling, selecting any checkpoint from `models/latent_upscale_models`, and choosing the number of high-resolution steps.
+
+### Changed
+
+- In both one-stage and two-stage reference-video generation, enabling Video Original Audio now promotes the edited soundtrack to the locked native AV path: every segment receives the exact timeline slice with a zero audio denoise mask, and final output uses the continuous original waveform. Disabling it fixes the AV audio stream and final master to silence instead of asking H3 to generate replacement sound; an explicitly uploaded locked audio asset still takes priority.
+- Reduce routine two-stage timing, memory, upscaler, and tiling messages to debug logging.
+- Give the retained side of a learned 3D latent lift real low-resolution predecessor context, eliminating the fixed dark/bright pulse at a trimmed segment boundary without restoring a high-resolution latent paste.
+- Preserve both native low-resolution tails and final high-resolution Drift-Control anchors across every segmented generation mode, including text, image, audio, image-plus-audio, reference video, and digital-human workflows.
+
+### Fixed
+
+- Eliminate progressive blur, white flashes, and visible joins at two-stage long-video boundaries by applying continuation consistently at both resolution stages.
+- Keep locked digital-human audio on the native AV mask/sigma path through both SelfLift stages and restore one continuous original waveform during final assembly.
+- Preserve the PR #9 DOM-widget host width pin while integrating the two-stage Material Planner UI.
+
+## [0.7.0] - 2026-09-15
+
+### Added
+
+- Add a compact all-in-one workflow covering material-free T2V, image/audio reference generation, editable-video reference, character replacement, motion transfer, digital humans, and manually segmented long-form generation.
+- Support user-authored GEN windows, global or per-segment prompts, per-segment media assignments, seam overlap calculation, and final tail trimming directly in Material Planner plans.
+- Add locked-original-audio generation for long-form digital humans and singing avatars. Source audio is sliced per segment, injected through the native AV-latent mask/sigma path for lip-sync guidance, and restored unchanged during final assembly.
+- Remove global upload-count limits from the standalone image and audio libraries. Each generated segment continues to enforce MiniMax H3's native maximum of 9 reference images and 3 reference audio clips.
+
+### Changed
+
+- Simplify the primary long-video architecture to Material Planner → Finite Segment Sampling. Remove Long Reference Auto Segmentation, keep all segment boundaries user-authored, and hide Plan Encoder from the new-node menu while retaining it for internal expanded graphs and legacy workflows.
+- Consolidate the shipped examples to the all-in-one workflow and the Omni prompt-generation workflow, and rewrite both READMEs around these two entry points.
+- Make adaptive Drift-Control the only finite-segment video continuation path and remove the public continuation-mode selector. The mask derives its temporal prefix from the H3-aligned overlap selected by the user, preserves up to four clean-boundary taper steps, and follows the connected external sigma schedule, including accelerated 4-step and 8-step configurations. Continued audio uses Soft AV: its final eight latent ticks follow a half-cosine release, and assembly gives the incoming segment ownership of the same aligned overlap so the transition reaches the final soundtrack.
+- Use English as the base language for node definitions, tooltips, status messages, and the custom timeline UI. Add official ComfyUI `locales/en` and `locales/zh` resources; the dynamic timeline follows the active ComfyUI locale and safely falls back to English.
+- Simplify finite-segment sampling by removing the per-segment seed-increment and Guide-mask switches. Every segment now reuses the same seed.
+
+### Fixed
+
+- Merge community Pull Request #9 to keep the timeline DOM-widget host width pinned to the current node width after ComfyUI frontend layout passes.
+
+### Security
+
+- Replace the plugin-owned network-reachable chunk writer with ComfyUI's official `/upload/image` endpoint and keep all timeline uploads in a fixed input subfolder.
+- Restrict media inspection and preview generation to direct Timeline Director uploads, change both helpers to POST, and add file-size, duration, dimension, concurrency, timeout, and proxy-cache limits.
+- Keep detailed decoder/FFmpeg failures in server logs while returning only bounded public errors to browser clients.
+
+## [0.6.0] - 2026-09-01
+
+### Added
+
+- Add optional `提示词序号` input to the material planner for per-segment image/audio selection.
+- Add an explicit segment-count setup flow and drag-and-drop per-segment material boards; Picture/Audio ordinals restart from 1 inside every segment.
+- Add a Chinese Agent specification for writing parseable finite-segment prompts.
+
+### Compatibility
+
+- Existing workflows with no prompt-index connection or a segment count of 0 continue to use the complete reference library.
+
+### Fixed
+
+- Restore full timeline editing under Nodes 2.0: timeline presses are captured before canvas gestures, active pointers remain captured outside the node, video clips explicitly select their host node, and the cyan generation range now has a full-width move rail plus in-bounds resize handles.
+- Allow an empty material plan to run as native MiniMax H3 text-to-video instead of raising “no reference materials”. Empty plans now tokenize only the prompt, create the normal empty AV latent, and skip the Guide dependency entirely.
+- Keep timeline dragging and preview playback responsive in Nodes 2.0 by updating only the active clip, generation range, playhead, snap guide, and paired audio geometry during animation frames; the expensive timeline/media DOM rebuild now happens once after drag release.
+- Stop the cyan generation-range overlay from stealing pointer input from overlapping video clips. Video bodies and trim handles remain directly draggable, while the `GEN` grip, cyan edge handles, and empty cyan area move or resize the generation range.
+- Remove stale invisible DOM hit areas after node resizing or segment-panel contraction: the director now measures natural content height, shrinks as well as grows, and leaves unused DOM-widget space transparent to ComfyUI canvas pointer events.
+- Keep the hidden `timeline_data` multiline widget hidden after ComfyUI recreates or resets its DOM wrapper during resize/configure. Its real `.dom-widget` host is now collapsed to zero and cannot intercept canvas drags.
+- Allow independent image/audio cards to be copied into per-prompt segment bins while retaining move-based reordering inside the source library. This fixes drag-over highlighting followed by a cancelled drop.
+- Lay out multiple image/audio cards horizontally inside each per-prompt segment bin.
+- Keep the custom director DOM host at its measured content height and retain a stable node-chrome allowance, preventing Nodes 2.0 from shrinking the node to half-height after selection or resize.
+
+### Changed
+
+- Split the finite long-video path into a pure `MiniMax H3 有限分段展开` planning node and a separate `MiniMax H3 有限分段采样` graph-expansion node. Sampler, scheduler, model, CLIP, and VAEs are no longer inputs of the planning node.
+
+### Removed
+
+- Remove the old generic-loop helper nodes, Loop-dependent workflows/tests/docs, and the ComfyUI PR #15923 runtime dependency.
+
+### Experimental
+
+- Add plugin-owned finite planning and sampling for known segment counts. It performs per-segment selection/encoding/sampling, direct AV-latent continuation, linear temporal masking, overlap removal, and ordered image/audio assembly.
+- Add `MiniMax时间线插件内置有限分段工作流.json`, using standard sampler/scheduler/video nodes around the two finite nodes.
+- Verify the finite path end to end at 512x288: two 56-frame segments with a 22-frame overlap produced exactly 90 frames at 24 fps with audio.
+- Add a dynamic 0→1 linear temporal noise mask to latent-loop continuation. The mask length follows the aligned overlap frames, directly places the previous sampled AV-latent tail at the next segment's opening, and progressively releases video/audio denoising toward the end of the overlap.
+- Add an opt-in `MiniMax H3 Direct Latent Guide` node for controlled continuation tests that reuse a sampled H3 video-latent tail without an RGB decode/encode round trip.
+- Add an objective video-difference node and a reproducible API workflow comparing native RGB Guide, direct latent Guide, and a single VAE round trip. Production planner, encoder, and compatibility-director behavior is unchanged.
+
+## [0.4.1] - 2026-08-27
+
+### Fixed
+
+- Keep the director DOM fully inside the node after manual width/height resizing by measuring wrapped content, accounting for ComfyUI DOM-widget chrome, and automatically enforcing the resulting minimum node height.
+- Allow narrow layouts to wrap settings and inspector controls as complete fields instead of squeezing Chinese labels into vertical characters.
+
+## [0.4.0] - 2026-08-27
+
+### Added
+
+- Split workflow architecture with `MiniMax H3 Material Planner` and `MiniMax H3 Plan Encoder`, removing the dependency cycle when timeline media is inspected by `MiniMax-H3 Prompt Rewriter Omni`.
+- Compact `MINIMAX_H3_OMNI_MEDIA_BUNDLE` connection that carries exact Picture, Video, standalone Audio, and paired video-soundtrack order through one socket.
+- `MiniMax H3 Omni Media-Bundle Prompt Bridge`, which calls the installed Prompt Rewriter Omni backend and returns only `rewritten_prompt`.
+
+### Changed
+
+- Material Planner outputs were reduced from 23 sockets to two: the H3 plan and the ordered Omni media bundle.
+- Every reference video is now strictly cropped to its intersection with the cyan generation range. Outside source frames no longer enter prompt rewriting, H3 video-reference encoding, or per-clip Guides.
+- Intersecting videos are numbered left-to-right on the timeline, and the same interval plan is shared by the Omni bridge and final H3 encoder.
+- The original monolithic Timeline Director remains available as a backward-compatible node.
+
+### Documentation
+
+- Added a Chinese operational guide for video-generation agents covering long-video segmentation, fixed-Guide overlap, H3 prompt alignment, audio continuity, reference ordering, and deduplicated assembly.
+- Added three lightweight example workflows for the compatibility timeline, split planner/encoder, and Prompt Rewriter Omni pipeline.
+- Reworked the Chinese and English READMEs into a shorter quick-start guide with compressed workflow screenshots, explicit Prompt Rewriter dependency information, and project credits.
+
+## [0.3.2] - 2026-08-27
+
+### Added
+
+- Video, image, and audio picker buttons now support selecting and importing multiple files in one operation.
+
+### Fixed
+
+- Mouse-wheel events over the director DOM are forwarded to the ComfyUI canvas so canvas zoom continues to work under the cursor.
+- Reduced the director DOM widget height from 750 to its 674-pixel content height and removed the forced oversized node height.
+
+## [0.3.1] - 2026-08-26
+
+### Added
+
+- Drop image, audio, and video files directly anywhere inside the director widget to upload them to the correct media collection.
+- A full-widget drop overlay provides clear visual feedback during external file dragging.
+
+### Fixed
+
+- External file drops are captured inside the director and prevented from reaching ComfyUI's canvas handlers, avoiding unwanted Load Image nodes or embedded-workflow loading.
+
+## [0.3.0] - 2026-08-26
+
+### Added
+
+- Per-clip video-purpose selector with `Fixed Guide`, `Editable Reference`, and `Boundary Only` modes.
+- Editable-reference mode for character, clothing, and style replacement: the selected overlap becomes `<Video N>` without any hard guide.
+- Boundary-only mode keeps the overlap as `<Video N>` while anchoring only its first and last frames.
+- Drag-and-drop reordering for standalone image and audio bins; prompt ordinals and backend `ref_image_N` / `ref_audio_N` inputs update immediately.
+
+### Compatibility
+
+- Existing workflows and newly uploaded clips default to `Fixed Guide`, preserving the 0.2 behavior until the user explicitly changes a clip mode.
+
+## [0.2.0] - 2026-08-26
+
+### Added
+
+- Native `MiniMaxH3AddGuide` integration for fixed image, video-clip, and optional soundtrack guides at generated-frame positions.
+- Timeline visualization of legal fixed-guide frame counts.
+
+### Changed
+
+- Video overlap inside the cyan range is now hard-anchored as a guide; only source context outside crossed edges becomes an ordinary `<Video N>` reference.
+- Empty gaps now anchor the nearest left/right stills at the generated first/last frame without consuming `<Picture>` slots.
+- Multi-frame guides follow H3's official `5 + 17n` constraint; legal batches plus single-frame guides preserve every source frame (24 frames become `22 + 1 + 1`).
+- Long fixed overlaps are decoded in bounded 15-second windows at the node canvas resolution to avoid materializing an oversized source-frame tensor.
+
+## [0.1.1] - 2026-08-24
+
+### Added
+
+- Global video-soundtrack reference toggle on the original-audio track. Disabling it keeps video references active while omitting `ref_video_audio_N` inputs.
+
+### Fixed
+
+- Do not create automatic boundary frames when the cyan selection fully contains a reference video or exactly matches its edges.
+- Keep the front-end reference-label preview consistent with the backend boundary-frame rules.
+
+## [0.1.0] - 2026-08-23
+
+### Added
+
+- Editable multi-video reference timeline for MiniMax H3 Ref2VA.
+- Bound original-audio waveform track for uploaded videos.
+- Clip move, trim, split, delete, and precision editing controls.
+- Draggable red playhead with low-resolution proxy monitoring.
+- Cached `480×270 / 12fps` silent preview proxies.
+- Cyan generation range with move, resize, snapping, and gap matching.
+- Bidirectional synchronization between the cyan range and `generation_seconds`.
+- Partial-overlap reference extraction with paired soundtrack timing.
+- Automatic selection-edge boundary frames and empty-gap bridging.
+- Standalone reference image and audio bins with independent numbering from 1.
+- H3 presentation ordering that keeps independent media labels stable.
+- Reference-media resizing to the node output canvas during decoding.
+- Chunked media upload endpoints.
+- `视频原声合并` timeline-mixed audio output.
+- `独立音频合并` concatenated standalone-audio output.
+- Workflow JSON persistence, example workflow, and media smoke tests.
+- English and Simplified Chinese documentation.

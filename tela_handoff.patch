@@ -1,0 +1,260 @@
+diff --git a/native/include/tela/engine.h b/native/include/tela/engine.h
+index 847a42d..46c718b 100644
+--- a/native/include/tela/engine.h
++++ b/native/include/tela/engine.h
+@@ -174,6 +174,14 @@ TELA_API int tela_free_vram(tela_engine* engine);
+ TELA_API int tela_quantize_checkpoint(const char* const* options, int count, const char* out_path,
+                                   tela_progress_fn fn, void* ctx);
+ TELA_API int tela_get_output_spec(const tela_engine* engine, tela_output_spec* spec);
++
++// Borrowed arrays from the last packed H3 request, valid until the next render or close.
++// Boundary arrays are video followed by audio, in sampler units, before the last sampler update.
++typedef struct {
++  const float *audio, *state, *x0;
++  size_t audio_floats, boundary_floats;
++} tela_director_handoff;
++TELA_API int tela_director_get_handoff(const tela_engine* engine, tela_director_handoff* handoff);
+ TELA_API size_t tela_output_spec_bytes(void);
+ TELA_API size_t tela_progress_event_bytes(void);
+ TELA_API size_t tela_audio_ref_bytes(void);
+diff --git a/native/src/engine/c_api.cpp b/native/src/engine/c_api.cpp
+index ad22411..6f19fa2 100644
+--- a/native/src/engine/c_api.cpp
++++ b/native/src/engine/c_api.cpp
+@@ -26,6 +26,14 @@ int guarded(std::string& error, Call&& call) {
+ 
+ extern "C" {
+ 
++int tela_director_get_handoff(const tela_engine* engine, tela_director_handoff* handoff) {
++  if (!engine || !handoff) return -1;
++  const auto& r = engine->last_result;
++  *handoff = {r.latent_audio.data(), r.boundary_state.data(), r.boundary_x0.data(),
++              r.latent_audio.size(), r.boundary_state.size()};
++  return 0;
++}
++
+ uint32_t tela_abi_version(void) { return TELA_ABI_VERSION; }
+ size_t tela_inputs_bytes(void) { return sizeof(tela_inputs); }
+ size_t tela_outputs_bytes(void) { return sizeof(tela_outputs); }
+diff --git a/native/src/engine/pipeline.h b/native/src/engine/pipeline.h
+index aaba424..fb5fd50 100644
+--- a/native/src/engine/pipeline.h
++++ b/native/src/engine/pipeline.h
+@@ -93,6 +93,7 @@ struct RenderResult {
+   std::vector<float> audio;
+   int audio_rate = 0;
+   std::vector<float> latent;
++  std::vector<float> latent_audio, boundary_state, boundary_x0;
+   int latent_c = 0;
+   int latent_t = 0;
+   int latent_h = 0;
+diff --git a/native/src/models/h3/dit.cpp b/native/src/models/h3/dit.cpp
+index 880af49..37eaf40 100644
+--- a/native/src/models/h3/dit.cpp
++++ b/native/src/models/h3/dit.cpp
+@@ -827,12 +827,18 @@ float diff_threshold_for_step(const Request& request, int step, bool for_output)
+   return std::clamp(sigma_next / request.sigmas.front(), 0.f, 1.f);
+ }
+ 
+-Modulation assign_modulation(const Request& request, float sigma, float diff_threshold) {
++Modulation assign_modulation(const Request& request, float sigma, float diff_threshold, int step) {
+   const float sigma_v = std::max(sigma, 1e-6f);
+   const float t_v = 1.f - sigma_v;
+   const float t_a = 1.f - shift_sigma(sigma_v, request.shift_video, request.shift_audio);
++  int mask_step = step;
++  if (request.director_prefix && mask_step < 0) {
++    const auto sigma_it = std::find(request.sigmas.begin(), request.sigmas.end(), sigma);
++    mask_step = int(sigma_it - request.sigmas.begin());
++  }
++  const auto dynamic_mask = request.director_prefix ? request.director_mask(mask_step) : std::vector<float>{};
+   const std::vector<float> video_rows_t =
+-      video_row_timesteps(request.mask_video, request.video_t, request.video_h, request.video_w, t_v, sigma_v,
++      video_row_timesteps(request.director_prefix ? dynamic_mask : request.mask_video, request.video_t, request.video_h, request.video_w, t_v, sigma_v,
+                           std::max(t_v, k_visual_pin), diff_threshold);
+   const std::vector<float> audio_frames_t =
+       frame_timesteps(request.mask_audio, request.audio_t, std::size_t(audio_in) * audio_streams, t_a, 1.f - t_a,
+@@ -1248,7 +1254,7 @@ void evaluate_with_capture(Model& model, const Request& request, int eval_idx, i
+   if (eval_idx < 0 || eval_idx >= eval_count || eval.step < 0 || std::size_t(eval.step) >= request.sigmas.size())
+     throw std::runtime_error("evaluate: step out of range for request.sigmas");
+   if (request.audio_t > 0 || !request.cond_audio.empty()) require_audio_stream(w.has_audio);
+-  const Modulation mod = assign_modulation(request, eval.sigma, diff_threshold_for_step(request, eval.step));
++  const Modulation mod = assign_modulation(request, eval.sigma, diff_threshold_for_step(request, eval.step), eval.step);
+   embed_layout_inputs(w, b, request, eval.sigma, x_in, stream);
+   run_dit_blocks(model, request, eval_idx, eval_count, eval.sigma, mod, attention, stream, skip_block_mask);
+   capture_head_outputs(w, b, request, eval_idx, eval.sigma, eval.sigma_next, mod, x_in, denoised, capture, stream);
+diff --git a/native/src/models/h3/dit.h b/native/src/models/h3/dit.h
+index 7747e99..760f21f 100644
+--- a/native/src/models/h3/dit.h
++++ b/native/src/models/h3/dit.h
+@@ -60,6 +60,18 @@ struct Request {
+   std::vector<float> noise_video, noise_audio;
+   std::vector<float> clean_video, clean_audio;
+   std::vector<float> mask_video, mask_audio;
++  int director_prefix = 0;
++  std::vector<float> director_weights;
++  std::vector<float> director_mask(int step) const {
++    auto mask = mask_video;
++    const int clamped = std::max(0, std::min(step, int(sigmas.size()) - 2));
++    const auto plane = std::size_t(video_h) * video_w;
++    for (int c = 0; c < latent_channels; ++c)
++      for (int t = 0; t < director_prefix; ++t)
++        std::fill_n(mask.begin() + (std::size_t(c) * video_t + t) * plane, plane,
++                    director_weights.at(std::size_t(clamped) * director_prefix + t));
++    return mask;
++  }
+   std::vector<std::vector<float>> step_noise_video, step_noise_audio;
+   std::vector<float> sigmas;
+   Sampler sampler = Sampler::lcm;
+@@ -92,6 +104,7 @@ struct Request {
+ };
+ 
+ struct Result {
++  std::vector<float> boundary_state, boundary_x0;
+   std::vector<float> video, audio, audio_state;
+   double refiner_ms = 0;
+   std::vector<double> step_ms;
+@@ -374,7 +387,7 @@ struct Modulation {
+   bool use_row_mod = false;
+ };
+ float diff_threshold_for_step(const Request& request, int step, bool for_output = false) noexcept;
+-Modulation assign_modulation(const Request& request, float sigma, float diff_threshold = -1.f);
++Modulation assign_modulation(const Request& request, float sigma, float diff_threshold = -1.f, int step = -1);
+ 
+ void run_refiner(Model& model, const __nv_bfloat16* states, int rows, __nv_bfloat16* text, cudaStream_t stream,
+                  bool apply_dial = true);
+diff --git a/native/src/models/h3/dit_sampler.cpp b/native/src/models/h3/dit_sampler.cpp
+index 522e2a1..57db34e 100644
+--- a/native/src/models/h3/dit_sampler.cpp
++++ b/native/src/models/h3/dit_sampler.cpp
+@@ -80,7 +80,7 @@ void init_render_tables(Model& model, const Request& request, const plan::Settin
+   std::vector<std::int32_t> audio_head_t(b.audio_head_t ? std::size_t(eval_count) * b.audio_head_stride : 0, 0);
+   for (int idx = 0; idx < eval_count; ++idx) {
+     const EvalPoint& ev = evals[std::size_t(idx)];
+-    const Modulation mod = assign_modulation(request, ev.sigma, diff_threshold_for_step(request, ev.step));
++    const Modulation mod = assign_modulation(request, ev.sigma, diff_threshold_for_step(request, ev.step), ev.step);
+     std::copy(mod.timesteps.begin(), mod.timesteps.end(), t.begin() + std::size_t(idx) * b.timesteps);
+     std::copy(mod.ranges.begin(), mod.ranges.end(), ranges.begin() + std::size_t(idx) * b.range_count);
+     if (b.row_mod)
+@@ -373,7 +373,7 @@ std::size_t measure_cfg_arena(const Request& u_req, const plan::Settings& attent
+   range_count_out = 0;
+   bool use_row_mod = false;
+   for (const EvalPoint& ev : evals) {
+-    const Modulation mod = assign_modulation(u_req, ev.sigma, diff_threshold_for_step(u_req, ev.step));
++    const Modulation mod = assign_modulation(u_req, ev.sigma, diff_threshold_for_step(u_req, ev.step), ev.step);
+     range_count_out = std::max(range_count_out, int(mod.ranges.size()));
+     use_row_mod = use_row_mod || mod.use_row_mod;
+   }
+@@ -431,7 +431,7 @@ void prepare_cfg_state(Model& model, const Request& request, const plan::Setting
+   std::vector<std::int32_t> u_row_mod(cfg.row_mod ? std::size_t(eval_count) * cfg.row_mod_stride : 0, 0);
+   for (int idx = 0; idx < eval_count; ++idx) {
+     const EvalPoint& ev = evals[std::size_t(idx)];
+-    const Modulation mod = assign_modulation(cfg.req, ev.sigma, diff_threshold_for_step(cfg.req, ev.step));
++    const Modulation mod = assign_modulation(cfg.req, ev.sigma, diff_threshold_for_step(cfg.req, ev.step), ev.step);
+     std::copy(mod.ranges.begin(), mod.ranges.end(), u_ranges.begin() + std::size_t(idx) * cfg.range_count);
+     if (cfg.row_mod)
+       std::copy(mod.row_mod.begin(), mod.row_mod.end(), u_row_mod.begin() + std::size_t(idx) * cfg.row_mod_stride);
+@@ -732,7 +732,7 @@ DitShape make_dit_shape(const Request& request, std::span<const EvalPoint> evals
+   bool has_video_head_t = request.force_video_head_t;
+   bool has_audio_head_t = request.force_audio_head_t;
+   for (const EvalPoint& ev : evals) {
+-    const Modulation mod = assign_modulation(request, ev.sigma, diff_threshold_for_step(request, ev.step));
++    const Modulation mod = assign_modulation(request, ev.sigma, diff_threshold_for_step(request, ev.step), ev.step);
+     s.timesteps = std::max(s.timesteps, int(mod.timesteps.size()));
+     s.range_count = std::max(s.range_count, int(mod.ranges.size()));
+     s.use_row_mod = s.use_row_mod || mod.use_row_mod;
+@@ -745,7 +745,7 @@ DitShape make_dit_shape(const Request& request, std::span<const EvalPoint> evals
+     u_req.layout = request.layout_uncond;
+     u_req.layout_no_kf = request.layout_uncond_no_kf;
+     for (const EvalPoint& ev : evals) {
+-      const Modulation u_mod = assign_modulation(u_req, ev.sigma, diff_threshold_for_step(u_req, ev.step));
++      const Modulation u_mod = assign_modulation(u_req, ev.sigma, diff_threshold_for_step(u_req, ev.step), ev.step);
+       s.step_ranges_cap = std::max(s.step_ranges_cap, int(u_mod.ranges.size()));
+       s.use_row_mod = s.use_row_mod || u_mod.use_row_mod;
+     }
+@@ -1202,6 +1202,22 @@ void run_denoise_loop(Model& model, const Request& request, const plan::Settings
+       cache.run_cached_step(attention, request, b, hist, step, steps, &noise_stage, stream);
+       return;
+     }
++    if (request.director_prefix) {
++      const auto mask = request.director_mask(step);
++      detail::upload(b.latents.mask, mask, stream);
++      gpu::sync_download(stream);
++    }
++    auto capture_boundary = [&] {
++      if (step + 1 == run_steps && request.sigmas.back() > 0.f) {
++        result.boundary_state.resize(floats);
++        result.boundary_x0.resize(floats);
++        gpu::StreamSyncGuard handoff_guard{stream};
++        CUDA_CHECK(cudaMemcpyAsync(result.boundary_state.data(), b.x, floats * sizeof(float), cudaMemcpyDeviceToHost, stream));
++        CUDA_CHECK(cudaMemcpyAsync(result.boundary_x0.data(), b.denoised, floats * sizeof(float), cudaMemcpyDeviceToHost, stream));
++        gpu::sync_download(stream);
++        handoff_guard.dismiss();
++      }
++    };
+     const bool stop_here = early_stop && (step == run_steps - 1);
+     eval_model(eval_idx, evals[std::size_t(eval_idx)], b.x, !stop_here && !sub && step == steps - 1);
+     if (sub) {
+@@ -1209,16 +1225,19 @@ void run_denoise_loop(Model& model, const Request& request, const plan::Settings
+       const StepCoeffs sc = substep_coeffs(request.sampler, request.sigmas, step);
+       steps::linear(b.denoised, b.x, nullptr, nullptr, nullptr, floats, {sc.w0, sc.c_x, 0.f, 0.f, 0.f}, stream);
+       eval_model(eval_idx + 1, evals[std::size_t(eval_idx + 1)], b.denoised, !stop_here && step == steps - 1);
++      capture_boundary();
+       step_sampler_staged(request, b.latents, step, b.denoised, b.res_prev, nullptr, b.x, stream, &noise_stage);
+     } else {
+       if (!stop_here && step + 1 < run_steps) cache.snapshot(b, stream);
++      capture_boundary();
+       step_sampler_staged(request, b.latents, step, b.denoised, hist.d1(step), hist.d2(step), b.x, stream, &noise_stage);
+       if (!stop_here && step + 1 < run_steps && history_count(request.sampler) > 0) hist.push(b.denoised, floats, stream);
+     }
+     cache.consec_skips = 0;
+   };
+ 
+-  const bool defer_sync = run_steps > 1 && !cache.active && request.layout_no_kf.rows == 0 && !gpu::is_paced();
++  const bool defer_sync =
++      run_steps > 1 && !cache.active && request.layout_no_kf.rows == 0 && !request.director_prefix && !gpu::is_paced();
+   if (defer_sync) {
+     std::vector<gpu::Event> step_start, step_end;
+     step_start.reserve(std::size_t(run_steps));
+diff --git a/native/src/models/h3/pipeline.cpp b/native/src/models/h3/pipeline.cpp
+index 0db5aa1..ba88b81 100644
+--- a/native/src/models/h3/pipeline.cpp
++++ b/native/src/models/h3/pipeline.cpp
+@@ -653,7 +653,7 @@ class H3Pipeline final : public engine::Pipeline {
+     {
+       perf::Range nvtx_encode("encode");
+       if (s.eff.request) {
+-        s.request = engine::request::read(s.eff.request);
++        s.request = engine::request::read(parse::path_from_utf8(s.eff.request));
+         s.name = parse::utf8_from_path(parse::path_from_utf8(s.eff.request).parent_path().filename());
+       } else {
+         models::h3::resolve_inputs(options_, model_, s);
+@@ -706,6 +706,11 @@ class H3Pipeline final : public engine::Pipeline {
+     out.audio = std::move(decoded.audio), out.audio_rate = decoded.audio_rate;
+     out.latent = std::move(dit_result.video), out.latent_c = model::latent_channels;
+     out.latent_t = s.request.video_t, out.latent_h = s.request.video_h, out.latent_w = s.request.video_w;
++    if (in.request) {
++      out.latent_audio = dit_result.audio;
++      out.boundary_state = std::move(dit_result.boundary_state);
++      out.boundary_x0 = std::move(dit_result.boundary_x0);
++    }
+     if (!dit_result.audio.empty() && s.request.audio_t > 0 && s.eff_pack.audio_mode != engine::AudioMode::none) {
+       out.audio_latent = std::move(dit_result.audio);
+       if (s.request.audio_scale != 1.f && s.request.audio_scale != 0.f) {
+diff --git a/native/src/models/h3/request.cpp b/native/src/models/h3/request.cpp
+index cc797fe..b4776f9 100644
+--- a/native/src/models/h3/request.cpp
++++ b/native/src/models/h3/request.cpp
+@@ -264,6 +264,13 @@ model::Request read(const std::filesystem::path& file) {
+   r.step_noise_audio = read_step_noise(in, "step_noise_audio", audio);
+ 
+   r.sigmas = in.take<float>("sigmas", Dtype::f32, {k_any});
++  if (in.has("director_prefix")) {
++    r.director_prefix = in.scalar<std::int32_t>("director_prefix", Dtype::i32);
++    if (r.sigmas.size() < 2 || r.director_prefix < 1 || r.director_prefix > r.video_t || r.mask_video.empty())
++      throw std::runtime_error("invalid director prefix mask");
++    r.director_weights =
++        in.take<float>("director_weights", Dtype::f32, {std::int64_t(r.sigmas.size() - 1), r.director_prefix});
++  }
+   const auto sampler = in.take<char>("sampler", Dtype::u8, {k_any});
+   r.sampler = parse::named("sampler", std::string_view(sampler.data(), sampler.size()), model::sampler_names);
+   r.shift_video = in.scalar<float>("shift_video", Dtype::f32);
