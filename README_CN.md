@@ -2,8 +2,8 @@
 
 简体中文 · [English](README_EN.md)
 
-首选入口是 [**MiniMaxH3 全功能合一完全体导演台工作流**](example_workflows/MiniMaxH3全功能合一完全体导演台工作流.json)：
-一套轻量工作流同时覆盖文生视频、参考图生视频、参考音频驱动、视频编辑、人物替换、动作迁移、数字人以及手动分段长视频生成，无需为不同任务更换节点图。
+首选入口是 [**导演台V9.0 工作流**](example_workflows/导演台V9.0.json)：
+本仓库实际在用的导演台工作流，以 MiniMax H3 Timeline Planner 为入口，串联超分、批量合并与显存清理，导入 ComfyUI 后即可运行。
 
 ## 核心能力：轻量级无限时长视频生成
 
@@ -15,11 +15,9 @@
 长视频数字人可将独立音频设为**原音锁定**。插件会按时间线切分原始波形，并通过原生 AV Latent
 的 mask/sigma 路径逐段注入，让人物口型继续受音频驱动，同时最终成片完整保留上传的原始音频，不重新生成或改写声音。
 
-[下载全功能合一工作流](example_workflows/MiniMaxH3全功能合一完全体导演台工作流.json) ·
+[下载导演台V9.0工作流](example_workflows/导演台V9.0.json) ·
 [使用说明](docs/FINITE_SEGMENT_EXPANSION_CN.md) ·
 [分段提示词 Agent 规范](docs/MiniMax_H3_循环分段提示词_Agent规范.md)
-
-[![轻量级无限时长工作流](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/releases/download/v0.6.0/infinite-workflow.webp)](example_workflows/MiniMaxH3全功能合一完全体导演台工作流.json)
 
 ## SelfLift 二采：75% 低清 + 25% 高清高速生成
 
@@ -46,7 +44,7 @@
 
 插件现已在内部采样链路中原生支持 [Tela](https://github.com/sfumato-ai/tela) 加速引擎：
 
-- **零工作流改动**：用户无需更换节点、重新连线或修改原有示例工作流，原有全功能合一工作流与低内存视频输出工作流均可原样使用。
+- **零工作流改动**：用户无需更换节点、重新连线或修改工作流，导演台V9.0 工作流即可原样使用。
 - **完整覆盖一采与 SelfLift 二采**：同时支持普通一采与 SelfLift 两阶段采样（例如总 8 步、`6 步低清 + Latent 放大 + 2 步高清`），完整保留分段 Drift-Control 动态前缀遮罩、Soft AV 音频续接以及原音锁定语义。
 - **LoRA 原生透传与专用加载节点**：
   - 新增 **MiniMax H3 加载 LoRA**（`MiniMaxH3LoraLoader`）节点：支持 `auto`（默认推荐，自动区分纯低秩 LoRA 与 Acc-8Step/pi-H3 加速 LoRA 并在 `branch`/`fold` 间切换）、`branch`（在线旁路）、`fold`（合并权重）、`ref`（仅参考 token）四种 Tela 模式，可串联多个节点叠加多个 LoRA，并同步保留 ComfyUI 原生回退兼容性。
@@ -150,7 +148,7 @@
 直接连接 `SaveVideo`。该节点不会构造整条 RGB 帧张量：每段解码完成后立即编码为临时 MP4，释放帧内存，
 最后在编码层合并。分段临时文件会在合并后删除，最终临时文件在 VIDEO 对象释放时清理；超过 24 小时的
 异常遗留目录也会在下次运行时自动清理。可直接打开
-[全功能合一低内存视频输出工作流](example_workflows/MiniMaxH3全功能合一低内存视频输出工作流.json)。
+[导演台V9.0工作流](example_workflows/导演台V9.0.json)。
 
 ### 本地预设
 
@@ -218,46 +216,13 @@ git clone https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector.git
 
 ## 示例工作流
 
-插件内置下面四个示例工作流：日常全功能入口、低内存长视频输出、Omni 自动扩写提示词，以及使用 ComfyUI 原生 Loop 自由搭建有限分段生成。
+`example_workflows/` 下提供一个工作流：
 
-### 1. 全功能合一完全体导演台（推荐）
+### 导演台V9.0
 
-[下载工作流](example_workflows/MiniMaxH3全功能合一完全体导演台工作流.json)
+[下载工作流](example_workflows/导演台V9.0.json)
 
-这是一套 **全任务、轻量级、无需换图** 的主工作流，仅通过素材规划台的素材、时间框和提示词配置，即可完成：
-
-- 无素材单段文生视频。
-- 无素材多段文生长视频。
-- 图片参考单段生成。
-- 图片参考多段生成。
-- 图片 + 音频单段参考生成。
-- 图片 + 音频多段参考生成及数字人对口型。
-- 视频单段可编辑参考、人物替换和动作迁移。
-- 长视频手动分段参考生成、人物替换、动作迁移及最终音画合并。
-
-素材规划台的 **分段规划** 直接连接 **MiniMax H3 有限分段采样**。未上传素材时会建立空 AV Latent；上传素材后则按每段分配关系编码参考。用户可以拖动 GEN 时间框定义各段长度与接缝重叠，使用全局提示词复用同一要求，也可以为每段填写独立提示词。插件负责合法帧数对齐、Drift-Control、Soft AV、重叠去除、尾部裁剪和最终合并。
-
-> 插件不会按参考媒体时长自动分段，也不会替用户判断角色是否应当续接。分段范围、相邻段重叠和每段素材均由时间线配置决定；人物替换通常应把原视频设为 `可编辑参考`。
-
-### 2. 全功能合一低内存视频输出
-
-[下载工作流](example_workflows/MiniMaxH3全功能合一低内存视频输出工作流.json)
-
-保留全功能规划台与一采/二采接缝逻辑，但改用 **MiniMax H3 有限分段采样(低内存版本)**。每段完成后立即解码、编码为临时视频并释放帧内存，最终直接输出 `VIDEO` 给 `SaveVideo`，适合长时长或高分辨率生成。
-
-### 3. 时间规划 + Prompt 提示词生成
-
-[下载工作流](example_workflows/MiniMax_H3时间规划+Prompt提示词生成.json)
-
-在素材规划台基础上加入 **MiniMax H3 Omni 素材包提示词桥**，让 Prompt Rewriter Omni 同时读取有序图片、视频和音频，为当前任务扩写 H3 提示词。适合先由多模态模型理解素材，再进入 H3 生成的工作方式。
-
-> 使用该工作流前必须安装 [MiniMax-H3-Prompt-Rewriter-ComfyUI](https://github.com/pytraveler/MiniMax-H3-Prompt-Rewriter-ComfyUI)。模型、量化方式及显存要求请参考该项目说明。
-
-### 4. 原生 Loop 有限分段示例
-
-[下载工作流](example_workflows/MiniMaxH3原生Loop有限分段示例工作流.json)
-
-使用拆分后的分段节点和 ComfyUI 原生 `Start Loop / End Loop` 组合有限分段生成，便于在循环体中插入自定义处理。该文件是插件随附的只读示例，保留用户配置的原始内容。
+本仓库实际在用的导演台工作流：以 **MiniMax H3 Timeline Planner** 为入口，串联 **XB_LongVideoVSRUpscale** 超分、**XB_BatchVideoMerge** 批量合并与 **XB_VRAM_Cleanup** 显存清理，最终由 `XB_SaveVideo` 输出。导入 ComfyUI 后即可运行。
 
 ## 基本使用方法
 

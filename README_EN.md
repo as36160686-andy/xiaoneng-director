@@ -78,12 +78,9 @@ Internal nodes (cache read/write, audio restore / fill, VRAM cleanup, progress, 
 
 ## Example Workflows
 
-Four workflows under `example_workflows/`:
+One workflow under `example_workflows/`:
 
-1. **All-in-one director (recommended)** — configure the Material Planner's materials, time windows and prompts and run; covers all tasks above plus multi-segment long video.
-2. **All-in-one low-memory video output** — uses the low-memory segment sampler; outputs `VIDEO` straight to `SaveVideo`, suited to longer / higher-resolution videos.
-3. **Timeline planning + prompt generation** — adds the Omni Prompt Bridge so a multimodal model understands the ordered materials before expanding H3 prompts; requires separately installing [MiniMax-H3-Prompt-Rewriter-ComfyUI](https://github.com/pytraveler/MiniMax-H3-Prompt-Rewriter-ComfyUI).
-4. **Native Loop finite-segment example** — drives the split nodes with ComfyUI's native `Start Loop / End Loop`, making it easy to insert custom processing inside the loop body.
+- **Director V9.0** (`导演台V9.0.json`) — the director workflow actually used by this repository: a MiniMax H3 Timeline Planner entry chained with long-video super-resolution, batch merge and VRAM cleanup. Import into ComfyUI and run.
 
 ---
 

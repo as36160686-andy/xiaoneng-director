@@ -78,12 +78,9 @@
 
 ## 工作流示例
 
-`example_workflows/` 下四个工作流：
+`example_workflows/` 下提供一个工作流：
 
-1. **全功能合一导演台**（推荐）——配好 Material Planner 的素材、时间窗和提示词即可运行，覆盖上述各类任务与多段长视频。
-2. **全功能合一低内存视频输出**——用低内存分段采样器，输出 `VIDEO` 直连 `SaveVideo`，适合更长 / 更高分辨率。
-3. **时间线规划 + Prompt 生成**——加 Omni Prompt Bridge，先让多模态模型理解有序素材再扩写 H3 提示词；需另装 [MiniMax-H3-Prompt-Rewriter-ComfyUI](https://github.com/pytraveler/MiniMax-H3-Prompt-Rewriter-ComfyUI)。
-4. **原生 Loop 有限分段示例**——用 ComfyUI 原生 `Start Loop / End Loop` 驱动拆分节点，便于在循环体内插入自定义处理。
+- **导演台V9.0**（`导演台V9.0.json`）——本仓库实际在用的导演台工作流：以 MiniMax H3 Timeline Planner 为入口，串联超分、批量合并与显存清理，导入 ComfyUI 后即可运行。
 
 ---
 
