@@ -209,16 +209,21 @@ def _tae_frames(video: torch.Tensor, indices: list[int]) -> list[Image.Image]:
     try:
         if dec is _taehv_decoder:
             # Temporal TAEHV decodes the whole [B,C,T,H,W] latent in one pass
-            # and returns [B,3,T',H',W'] (already trimmed to the valid window).
+            # and returns [3,T',H',W'] (already trimmed to the valid window).
+            # IMPORTANT: T' (decoded frames) is ~3.5x the latent T because of
+            # temporal upscaling.  ``indices`` was picked against the *latent*
+            # frame count, so indexing the decoded frames with it shows only the
+            # first ~29% of the clip.  Re-pick indices against the decoded frame
+            # count so the preview covers the whole segment.
             # Match the sampler's latent dtype to the decoder's weights, otherwise
             # nn.Conv raises "Input type (float) and bias type (Half)".
             p = next(dec.parameters())
             video = video.detach().to(device=p.device, dtype=p.dtype)
             out = dec.decode(video)[0].float().clamp(0, 1).cpu()  # [3,T',H',W']
-            t_max = out.shape[1] - 1
+            decoded_indices = _pick_temporal_indices(int(out.shape[1]), len(indices))
             return [
-                _rgb_to_pil(out[:, min(int(t), t_max)].movedim(0, -1))
-                for t in indices
+                _rgb_to_pil(out[:, int(t)].movedim(0, -1))
+                for t in decoded_indices
             ]
         # Legacy flat 2D TinyVAE: decode one latent frame at a time.
         return [_rgb_to_pil(dec.decode_frame(video[:1, :, int(t)])) for t in indices]
