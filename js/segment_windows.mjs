@@ -1,6 +1,10 @@
 // Shared, frame-based timeline geometry; also exercised without a browser.
 export const FPS = 24;
 export const MAX_LENGTH = 3592;
+// Mixer-style seam guidance: a fixed H3-legal length applied only when a
+// segment explicitly opts into 引用上段 (continuityFromPrev). Guidance is a
+// per-segment switch, never a geometric relation dragged into existence.
+export const GUIDE_OVERLAP = 39;
 export function alignedLength(frames, minimum = 5) {
   const lower = 5 + 17 * Math.max(0, Math.ceil((minimum - 5) / 17));
   return Math.min(MAX_LENGTH, Math.max(lower, 5 + 17 * Math.max(0, Math.round((frames - 5) / 17))));
@@ -10,33 +14,71 @@ export function nearestOverlap(frames, maximum) {
     .filter(n=>n<=maximum);
   return choices.reduce((best,n)=>Math.abs(n-frames)<Math.abs(best-frames)?n:best,0);
 }
-export function createWindows(previous, count, defaultFrames) {
-  const result=[];
-  for(let i=0;i<count;i++) {
-    const old=previous[i]||{}, prev=result[i-1];
-    const length=alignedLength(Number.isInteger(old.endFrame)?old.endFrame-old.startFrame:defaultFrames);
-    const overlap=prev?nearestOverlap(Number.isInteger(old.startFrame)?prev.endFrame-old.startFrame:39,Math.min(length,prev.endFrame-prev.startFrame)-1):0;
-    const start=prev?prev.endFrame-overlap:0;
-    result.push({...old, images:[...(old.images||[])],audios:[...(old.audios||[])],prompt:old.prompt||"",run:old.run!==false,startFrame:start,endFrame:start+length});
+export function wantsGuide(segment, index) {
+  if (!(Number(index) > 0)) return false;
+  if (!segment || typeof segment !== "object") return true;
+  const value = segment.continuityFromPrev;
+  if (value === undefined || value === null) return true;
+  if (value === false || value === 0 || value === "false" || value === "0" || value === "off") return false;
+  return true;
+}
+function hasGuideField(segment) {
+  return !!segment && typeof segment === "object" && Object.prototype.hasOwnProperty.call(segment, "continuityFromPrev");
+}
+// Rebuild all windows from per-segment durations + explicit guide switches.
+// Segments with no guide field are legacy: keep their geometric overlap once,
+// and materialise the flag so later edits are switch-driven.
+export function createWindows(previous, count, defaultFrames, guideOverlap = GUIDE_OVERLAP) {
+  const guide = Number.isFinite(guideOverlap) ? guideOverlap : GUIDE_OVERLAP;
+  const result = [];
+  for (let i = 0; i < count; i++) {
+    const old = previous[i] || {}, prev = result[i - 1];
+    const length = alignedLength(Number.isInteger(old.endFrame) ? old.endFrame - old.startFrame : defaultFrames);
+    const cap = prev ? Math.min(length, prev.endFrame - prev.startFrame) - 1 : 0;
+    let overlap, continuity;
+    if (hasGuideField(old)) {
+      continuity = wantsGuide(old, i);
+      overlap = continuity && cap > 0 ? nearestOverlap(guide, cap) : 0;
+    } else {
+      const legacy = prev && Number.isInteger(old.startFrame) ? nearestOverlap(prev.endFrame - old.startFrame, Math.max(0, cap)) : 0;
+      overlap = legacy;
+      continuity = overlap > 0;
+    }
+    const start = prev ? prev.endFrame - overlap : 0;
+    result.push({ ...old, images:[...(old.images||[])], audios:[...(old.audios||[])],
+      prompt: old.prompt || "", run: old.run !== false, continuityFromPrev: continuity,
+      startFrame: start, endFrame: start + length });
   }
   return result;
 }
-export function editWindow(windows, index, mode, frame) {
-  const result=windows.map(s=>({...s})), s=result[index], prev=result[index-1], next=result[index+1];
-  if(!s)return result;
-  const oldEnd=s.endFrame, oldLength=s.endFrame-s.startFrame;
-  const outgoing=next?s.endFrame-next.startFrame:0;
-  if(mode==='move'||mode==='left') {
-    const incoming=prev?nearestOverlap(prev.endFrame-Math.round(frame),Math.min(prev.endFrame-prev.startFrame,oldLength)-1):0;
-    s.startFrame=prev?prev.endFrame-incoming:0;
-    const length=mode==='move'?oldLength:alignedLength(oldEnd-s.startFrame,Math.max(incoming,outgoing)+1);
-    s.endFrame=s.startFrame+length;
-  } else {
-    const incoming=prev?prev.endFrame-s.startFrame:0;
-    s.endFrame=s.startFrame+alignedLength(Math.round(frame)-s.startFrame,Math.max(incoming,outgoing)+1);
+// Edge drag changes only the segment's duration; seam overlaps stay switch-driven.
+export function resizeWindow(windows, index, edge, frame, defaultFrames, guideOverlap = GUIDE_OVERLAP) {
+  const result = windows.map(s => ({...s, images:[...(s.images||[])], audios:[...(s.audios||[])]}));
+  const s = result[index];
+  if (!s) return result;
+  if (edge === "right") s.endFrame = s.startFrame + alignedLength(Math.max(5, Math.round(frame) - s.startFrame));
+  else s.endFrame = s.startFrame + alignedLength(Math.max(5, (s.endFrame - s.startFrame) + (frame - s.startFrame)));
+  return createWindows(result, result.length, defaultFrames, guideOverlap);
+}
+// Kept for the numeric start/duration fields and external callers.
+export function editWindow(windows, index, mode, frame, defaultFrames, guideOverlap = GUIDE_OVERLAP) {
+  const result = windows.map(s => ({...s}));
+  const s = result[index];
+  if (!s) return result;
+  if (mode === "right") s.endFrame = s.startFrame + alignedLength(Math.max(5, Math.round(frame) - s.startFrame));
+  else if (mode === "left") s.endFrame = s.startFrame + alignedLength(Math.max(5, s.endFrame - Math.round(frame)));
+  return createWindows(result, result.length, defaultFrames, guideOverlap);
+}
+// Mixer reorder drop rank: final insertion index after removing the dragged
+// item, so a forward move never collapses into a no-op.
+export function reorderDropRank(windows, frame, fromIndex) {
+  const ordered = windows.map((s,i)=>({i,start:s.startFrame,end:s.endFrame})).sort((a,b)=>a.start-b.start);
+  const remaining = ordered.filter(o=>o.i!==fromIndex);
+  let insert = 0;
+  for (const o of remaining) {
+    const mid = (o.start + o.end) / 2;
+    if (frame < mid) return insert;
+    insert++;
   }
-  // Ripple subsequent windows to preserve their lengths and existing seam overlaps.
-  const delta=s.endFrame-oldEnd;
-  for(let i=index+1;i<result.length;i++){result[i].startFrame+=delta;result[i].endFrame+=delta;}
-  return result;
+  return insert;
 }

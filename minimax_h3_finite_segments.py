@@ -155,6 +155,24 @@ def _as_segment_run_flag(value) -> bool:
     return value is not False
 
 
+def _as_segment_continuity_flag(segment: dict, index: int) -> bool:
+    """引用上段 is per-segment and switch-driven, never inferred from geometry.
+
+    The first segment has no previous segment to reference. A missing flag keeps
+    the legacy behaviour: an H3-aligned geometric overlap means guidance is on.
+    """
+    if not index:
+        return False
+    value = segment.get("continuityFromPrev")
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() not in ("0", "false", "off", "no")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value != 0
+    return value is not False
+
+
 def _segment_run_flags(finite: dict) -> list[bool]:
     flags = finite.get("run_flags")
     count = int(finite.get("segment_count") or 0)
@@ -1481,6 +1499,14 @@ def _prepare_timeline_segments(source):
         if start < 0 or length < 5 or (length - 5) % 17 or length > 3592:
             raise ValueError(f"Segment {index + 1} length must be 5 + 17*n frames (up to 150 seconds)")
         overlap = previous_end - start if index else 0
+        # The 引用上段 switch is authoritative: off means no guidance, so the
+        # overlap is dropped and the window starts where the previous one ended.
+        # Geometry from the editor already matches; this also normalises plans
+        # whose windows were edited by hand.
+        if index and not _as_segment_continuity_flag(segment, index) and overlap:
+            start = previous_end
+            end = start + length
+            overlap = 0
         if (not index and start != 0) or (index and (
             start <= previous_start or end <= previous_end or overlap < 0
             or overlap >= min(length, lengths[-1])
