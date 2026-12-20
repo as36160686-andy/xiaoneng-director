@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""一键发布 ComfyUI-MiniMaxH3-TimelineDirector 的 GitHub Release（含更新说明）。
+"""一键发布 xiaoneng-director 的 GitHub Release（含更新说明）。
 
 每次代码更新并 push 到 main 后运行本脚本，自动完成：
   1. 从 pyproject.toml 读取版本号 -> tag = v{version}
@@ -31,7 +31,7 @@ import urllib.error
 _HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = _HERE
 OWNER = "as36160686-andy"
-REPO = "ComfyUI-MiniMaxH3-TimelineDirector"
+REPO = "xiaoneng-director"
 API = "https://api.github.com/repos/%s/%s" % (OWNER, REPO)
 
 

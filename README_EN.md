@@ -1,4 +1,4 @@
-# ComfyUI MiniMax H3 Timeline Director (V9.0)
+# ComfyUI Xiaoneng Director (V9.0)
 
 [中文](README.md) · English
 
@@ -61,7 +61,7 @@ Importing a `.mmxpack.zip` sets the inter-segment guidance overlap from the pack
 
 | Node | Purpose |
 | --- | --- |
-| **MiniMax H3 Timeline Director** | Editable reference-media timeline (main UI). |
+| **Xiaoneng Director** | Editable reference-media timeline (main UI). |
 | **MiniMax H3 Material Planner** | Edit materials and segment time windows; output the H3 plan and ordered Omni media bundle. |
 | **MiniMax H3 Plan Encoder** | Encode the plan into the structure sampling needs (can be placed explicitly inside a native Loop workflow body). |
 | **MiniMax H3 Finite Segment Sampler** | Main finite-segment sampling: graph expansion, segment continuation, masks, cache fill, composition. |
@@ -88,7 +88,7 @@ One workflow under `example_workflows/`:
 
 ```bash
 cd ComfyUI/custom_nodes
-git clone https://github.com/as36160686-andy/ComfyUI-MiniMaxH3-TimelineDirector.git
+git clone https://github.com/as36160686-andy/xiaoneng-director.git
 ```
 
 After restarting ComfyUI, search for `MiniMax H3`.
@@ -138,7 +138,7 @@ cd tests && for f in *.test.mjs; do node "$f" || break; done
 
 ## Acknowledgements
 
-- [@Songssx](https://github.com/Songssx) — ComfyUI-MiniMaxH3-TimelineDirector (啦啦啦的小黄瓜)
+- [@Songssx](https://github.com/Songssx) — xiaoneng-director (啦啦啦的小黄瓜)
 - [@AIMixer](https://github.com/AIMixer) — ComfyUI_MiniMaxH3_Director (AI 搅拌手 / AI Mixer)
 - [@wjluoxiao](https://github.com/wjluoxiao) — XB_ToolBox (机智罗_LX)
 

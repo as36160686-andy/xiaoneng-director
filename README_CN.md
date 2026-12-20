@@ -1,4 +1,4 @@
-# ComfyUI MiniMax H3 时间线导演台
+# xiaoneng-director 时间线导演台
 
 简体中文 · [English](README_EN.md)
 
@@ -51,7 +51,7 @@
   - 原有工作流中直接使用的 ComfyUI 内置 **LoraLoader** / **LoraLoaderModelOnly** 也会自动被插件识别并透传给 Tela 加速引擎，无需更换节点即可加速。
 - **自动回退**：未检测到带交接接口的 Tela 运行时库，或当前模型挂载了未知自定义补丁 / 不支持的采样器时，自动无缝回退到 ComfyUI 原生采样，不影响原有功能。
 - **显存规划与安装启用（已适配 Tela `v0.5.22`）**：
-  - **Windows x64 预编译包（推荐，开箱即用）**：从 GitHub Release 下载 [**tela-director-windows-x86_64-cu13.zip**](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/releases/download/tela-runtime-v0.5.22/tela-director-windows-x86_64-cu13.zip)（基于 Tela `v0.5.22`，支持 RTX 30/40/50 系及 A100/H100，`sm_80/86/89/90/120`，适配 PyTorch `cu130` 或 CUDA 13 Toolkit；启用 CUDA Graph、PDL、Windows WDDM 显存保护与未裁剪 Comfy-Org 底模支持），直接解压到插件根目录 `ComfyUI/custom_nodes/ComfyUI-MiniMaxH3-TimelineDirector/`（使 `tela_runtime/director/tela.dll` 就位；同时向后兼容旧版 `h3.dll`），重启 ComfyUI 即自动生效。
+  - **Windows x64 预编译包（推荐，开箱即用）**：从 GitHub Release 下载 [**tela-director-windows-x86_64-cu13.zip**](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/releases/download/tela-runtime-v0.5.22/tela-director-windows-x86_64-cu13.zip)（基于 Tela `v0.5.22`，支持 RTX 30/40/50 系及 A100/H100，`sm_80/86/89/90/120`，适配 PyTorch `cu130` 或 CUDA 13 Toolkit；启用 CUDA Graph、PDL、Windows WDDM 显存保护与未裁剪 Comfy-Org 底模支持），直接解压到插件根目录 `ComfyUI/custom_nodes/xiaoneng-director/`（使 `tela_runtime/director/tela.dll` 就位；同时向后兼容旧版 `h3.dll`），重启 ComfyUI 即自动生效。
   - **自行编译 / Linux**：可基于上游 [sfumato-ai/tela](https://github.com/sfumato-ai/tela) `v0.5.22` 应用本仓库 [tela_handoff.patch](tela_handoff.patch) 编译 `tela.dll` / `libtela.so`，放入 `tela_runtime/director/` 或通过环境变量 `TIMELINE_DIRECTOR_TELA_LIB` 指定完整路径。
   - 默认自动根据当前剩余显存规划常驻 DiT block 数量与流式换页；如需手动设定显存上限，可在启动 ComfyUI 前设置 `TELA_VRAM_BUDGET`（例如 `16gb`、`12gb`）。
   - 如需临时关闭 Tela 做原生对比，可设置 `TIMELINE_DIRECTOR_DISABLE_TELA=1`。

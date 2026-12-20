@@ -1,4 +1,4 @@
-# ComfyUI MiniMax H3 时间线导演台（V9.0）
+# xiaoneng-director 时间线导演台（V9.0）
 
 一个 ComfyUI 自定义节点包：把参考视频、配对原声、固定 Guide、独立图片 / 音频集中到一条可编辑时间线上，驱动 MiniMax H3 生成从单镜到任意长度的分段视频，并支持**选段运行 + 缓存拼接**、音画同步、逐段进度与低清预览。
 
@@ -90,7 +90,7 @@
 
 | 节点 | 作用 |
 | --- | --- |
-| **MiniMax H3 Timeline Director** | 可编辑参考媒体时间线（主 UI）。 |
+| **Xiaoneng Director** | 可编辑参考媒体时间线（主 UI）。 |
 | **MiniMax H3 Material Planner** | 编辑素材与segment 时间窗，输出 H3 plan 与有序 Omni 素材包。 |
 | **MiniMax H3 Plan Encoder** | 把 plan 编码为采样所需结构（原生 Loop 工作流可显式放入循环体）。 |
 | **MiniMax H3 Finite Segment Sampler** | 有限分段主采样：构图展开、段续接、掩码、缓存填充、拼接。 |
@@ -117,7 +117,7 @@
 
 ```bash
 cd ComfyUI/custom_nodes
-git clone https://github.com/as36160686-andy/ComfyUI-MiniMaxH3-TimelineDirector.git
+git clone https://github.com/as36160686-andy/xiaoneng-director.git
 ```
 
 重启 ComfyUI 后搜索 `MiniMax H3`。

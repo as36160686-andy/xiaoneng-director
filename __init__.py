@@ -1,4 +1,4 @@
-"""MiniMax H3 Timeline Director for ComfyUI."""
+"""Xiaoneng Director for ComfyUI."""
 
 from .minimax_h3_timeline_director import (
     MiniMaxH3TimelineDirector,
@@ -87,7 +87,7 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "MiniMaxH3TimelineDirector": "MiniMax H3 Timeline Director",
+    "MiniMaxH3TimelineDirector": "Xiaoneng Director",
     "MiniMaxH3TimelinePlanner": "MiniMax H3 Material Planner",
     "MiniMaxH3TimelineEncoder": "MiniMax H3 Plan Encoder",
     "MiniMaxH3OmniPromptBridge": "MiniMax H3 Omni Media Prompt Bridge",

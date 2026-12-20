@@ -1936,7 +1936,7 @@ class MiniMaxH3TimelineDirector(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MiniMaxH3TimelineDirector",
-            display_name="MiniMax H3 Timeline Director",
+            display_name="Xiaoneng Director",
             description=(
                 "Assemble H3 references on an editable timeline. Overlapping video can use native Add Guide, "
                 "editable reference, or boundary-only mode; gaps automatically anchor their boundary frames."
