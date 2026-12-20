@@ -1391,6 +1391,14 @@ def _prepare_finite_plan(
     }
 
 
+def _resolve_export_mode(timeline: dict) -> str:
+    """Read exportMode from timeline JSON; normalize to 'all' or 'segments'."""
+    mode = str(timeline.get("exportMode") or "").lower()
+    if mode in ("segments", "segment", "per_segment", "by_segment"):
+        return "segments"
+    return "all"
+
+
 def _prepare_timeline_segments(source):
     """Compile the planner's frame windows without changing their visible geometry."""
     source = _require_timeline_plan(source)
@@ -1400,6 +1408,7 @@ def _prepare_timeline_segments(source):
     segments = config.get("segments", [])
     count = int(config.get("count", 0))
     global_prompt = str(source["timeline"].get("globalPrompt") or "").strip()
+    export_mode = _resolve_export_mode(source["timeline"])
 
     # The Material Planner is also the single-segment text-to-video planner.
     # With no windows, its current GEN selection becomes one finite segment;
@@ -1420,6 +1429,7 @@ def _prepare_timeline_segments(source):
             "prompts": [global_prompt], "overlap_frames": 0,
             "segment_overlaps": [0], "segment_lengths": [length],
             "run_flags": [True], "target_output_frames": length,
+            "export_mode": export_mode,
             "second_pass": bool(source["timeline"].get("secondPass")),
             "second_pass_model": str(source["timeline"].get("secondPassModel") or ""),
             "second_pass_high_steps": source["timeline"].get("secondPassHighSteps"),
@@ -1477,6 +1487,7 @@ def _prepare_timeline_segments(source):
         "overlap_frames": 0, "segment_overlaps": overlaps,
         "segment_lengths": lengths, "run_flags": run_flags,
         "target_output_frames": previous_end,
+        "export_mode": export_mode,
         "second_pass": bool(source["timeline"].get("secondPass")),
         "second_pass_model": str(source["timeline"].get("secondPassModel") or ""),
         "second_pass_high_steps": source["timeline"].get("secondPassHighSteps"),
@@ -2402,6 +2413,11 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
             if second_pass else None
         )
         run_flags = _segment_run_flags(finite)
+        # 导出方式（搅拌手导演台 exportMode 语义移植）：
+        #   "all"（全部导出）  = 只采样勾选段；未勾选段用磁盘缓存填充，成片是完整时间线。
+        #   "segments"（分段导出）= 只采样勾选段；未勾选段直接跳过（不读缓存、不进成片）。
+        export_mode = str(finite.get("export_mode") or "all").lower()
+        segments_export = export_mode == "segments"
         # 搅拌手导演台（AIMixer/ComfyUI_MiniMaxH3_Director）的「选择运行」语义：
         #   只重新采样勾选段；未勾选段用磁盘段缓存（或源视频透传）填充，成片仍是
         #   完整时间线。段间衔接优先用本轮刚采出的 latent，取不到就从磁盘按段号
@@ -2447,12 +2463,21 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
             is_selected = index in selected_set
             has_cache = False
             if not is_selected:
+                # 分段导出（segments）：未勾选段一律跳过，不读缓存。
+                # 全部导出（all）：未勾选段从磁盘缓存填充。
+                if segments_export:
+                    skipped_numbers.append(number)
+                    continue
                 has_cache = _segment_has_usable_cache(index, cache_key, target_spatial)
                 if not has_cache:
                     skipped_numbers.append(number)
+                    # 醒目警告（搅拌手 skipped_no_cache 语义）：逐段高亮打印，
+                    # 避免一行普通 print 被 seeder/进度日志淹没而看不出空跑。
                     print(
-                        f"[H3选择运行] Segment {number}: 未勾选且当前分辨率无可用缓存 → "
-                        "跳过（搅拌手语义：不成片、不重采样、不中断整轮）"
+                        f"\n[H3跳过警告] ⚠ Segment {number}/{finite['segment_count']}："
+                        f"未勾选且当前分辨率无可用缓存 → 本段被跳过，不进成片。\n"
+                        f"    处置：① 勾选本段后重跑；或 ② 先全选跑一次让缓存落盘。\n",
+                        flush=True,
                     )
                     continue
             # 成片拼接序号：跳过的段不占位置，确保剩余段首尾相接、裁头/续接正确。
@@ -2637,6 +2662,21 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
 
         target_output_frames = int(finite.get("target_output_frames") or 0)
         had_skips = bool(skipped_numbers)
+        # 全军覆没硬报错（搅拌手 `if not output_chunks: raise` 语义）：
+        # 所有段都被跳过 = 本轮没有任何段进入成片，merged_images 为 None。
+        # 此前这种情况会静默产出一个空成片、日志只显示 0.01 秒完成，
+        # 用户完全看不出「其实一段都没生成」。现在直接报错并给出处置指引。
+        if not composed_indices:
+            raise ValueError(
+                f"[H3空跑] 本轮 {finite['segment_count']} 段全部被跳过，没有任何段可成片。"
+                f"\n原因：所有段都未勾选（run=false），且段缓存目录为空"
+                f"（{SEGMENT_CACHE_FOLDER}），未勾选段无缓存可填充。"
+                f"\n处置：① 在素材规划台勾选至少一段后重跑；"
+                f"② 或点「全选」跑一次完整时间线，让每段落盘 seg_XXXX.pt 缓存，"
+                f"之后未勾选段即可从缓存填充。"
+                f"\n当前状态：勾选段 {sorted(i + 1 for i in active_indices) or '无'}；"
+                f"跳过段 {sorted(skipped_numbers)}。"
+            )
         # 搅拌手语义：无跳段时成片是完整时间线，output_trim / audio_master 照常
         # 把自动分段 padding 裁回源时长。一旦有段被跳过，成片由「参与段」拼接、
         # 合法地短于完整时间线：此时若仍按完整帧数裁剪会因帧数不足而报错，
@@ -2718,7 +2758,22 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                 f"audio samples are removed; output is exactly the source-media "
                 f"duration ({target_output_frames} frames)."
             )
-        if selective:
+        if segments_export:
+            # 分段导出模式报告
+            checked_numbers = [i + 1 for i in active_indices]
+            print(
+                f"[H3分段导出] 导出方式=分段导出；"
+                f"勾选段 {checked_numbers} 已采样；"
+                f"参与成片 {len(composed_indices)}/{finite['segment_count']} 段。"
+                f"\n    未勾选段不读缓存、不进成片（与「全部导出」不同）。"
+            )
+            status += (
+                f" Segments export mode: only checked segments {checked_numbers} "
+                f"are sampled and composed into the output "
+                f"({len(composed_indices)}/{finite['segment_count']} segments); "
+                f"unchecked segments are skipped entirely (no cache fill)."
+            )
+        elif selective:
             checked_numbers = [i + 1 for i in active_indices]
             resampled_numbers = sorted(i + 1 for i in resampled_indices)
             fill_numbers = sorted(
@@ -2748,6 +2803,18 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                 f"参与成片 {len(composed_indices)}/{finite['segment_count']} 段"
                 f"（{'搅拌手跳过语义，成片省略跳段' if had_skips else '完整时间线'}）。"
             )
+            if had_skips:
+                # 汇总报告（搅拌手 skipped_no_cache 汇总语义）：把本轮所有被
+                # 跳过的段号集中列出并附处置指引，避免逐段警告被日志冲散后
+                # 用户仍不知道「成片短了、少了哪几段」。
+                print(
+                    f"\n[H3汇总] ⚠ 本轮跳过段 {sorted(skipped_numbers)}"
+                    f"（共 {len(skipped_numbers)}/{finite['segment_count']} 段未进成片）。\n"
+                    f"    成片只由参与段 {sorted(composed_indices)} 拼接"
+                    f"（{len(composed_indices)}/{finite['segment_count']} 段），短于完整时间线。\n"
+                    f"    处置：勾选这些段重跑，或先全选跑一次补上缓存。\n",
+                    flush=True,
+                )
         # 整轮完成进度：串在最终成片链之后（any_input 依赖最终图像/音频），
         # pass-through last_sampled 作为输出之一，确保该节点在全部段完成后执行，
         # 让前端清除 GEN N 高亮并把日志标记为完成。

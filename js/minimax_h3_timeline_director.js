@@ -31,7 +31,7 @@ const TIMELINE_EN = {
   cacheCleared: "Cleared {count} cache files ({size}) — run all segments once to rebuild caches", clearCachePartial: " ({count} files could not be removed)",
   clearCacheStatsFailed: "Cannot inspect cache: HTTP {status}", clearCacheFailed: "Cache cleanup failed: {error}",
   selectionStart: "Selection start", referenceDuration: "Reference duration", zoom: "Zoom", fitAll: "Fit all", matchNearestGap: "Match nearest gap",
-  materialSegments: "Material segments", updateSegments: "Update segments", secondPass: "Two-stage sampling", secondPassModel: "Upscaler", secondPassHighSteps: "High-res steps", secondPassModelMissing: "No latent upscaler found", secondPassOn: "Two-stage sampling enabled for every segment", secondPassOff: "Two-stage sampling disabled", secondPassModelChanged: "Two-stage upscaler: {model}", secondPassHighStepsChanged: "High-res sampling steps: {steps}", timelineHelp: "Drag clips/playhead · Edge snapping · Selection duration = generation duration",
+  materialSegments: "Material segments", updateSegments: "Update segments", secondPass: "Two-stage sampling", secondPassModel: "Upscaler", secondPassHighSteps: "High-res steps", secondPassModelMissing: "No latent upscaler found", secondPassOn: "Two-stage sampling enabled for every segment", secondPassOff: "Two-stage sampling disabled", secondPassModelChanged: "Two-stage upscaler: {model}", secondPassHighStepsChanged: "High-res sampling steps: {steps}", exportMode: "Export mode", exportModeAll: "Export all", exportModeSegments: "Export by segment", exportModeAllOn: "Export mode: Export all (unchecked segments filled from cache)", exportModeSegmentsOn: "Export mode: Export by segment (only checked segments, no cache fill)", timelineHelp: "Drag clips/playhead · Edge snapping · Selection duration = generation duration",
   referenceVideo: "Reference video", videoAudio: "Video audio", off: "Off", on: "On", noClipSelected: "No clip selected",
   previewEmpty: "Move the red playhead over a video clip to preview that position", previewTitle: "Low-resolution monitor · up to 480×270 / 12 fps",
   noPreviewVideo: "No video is available for preview", playPreview: "▶ Play preview", pausePreview: "❚❚ Pause preview",
@@ -120,6 +120,7 @@ function installStyles() {
     .m3td-field input,.m3td-field select { width:72px; height:25px; padding:2px 5px; color:var(--text); background:#0d1118;
       border:1px solid #333d50; border-radius:4px; outline:none; user-select:text; }
     .m3td-field .m3td-upscaler-select { width:280px; max-width:38vw; }
+    .m3td-field .m3td-export-mode-select { width:108px; }
     .m3td-field input:focus,.m3td-field select:focus { border-color:var(--cyan); }
     .m3td-help { flex:1 1 220px; margin-left:auto; color:#9da9bc; text-align:right; }
     .m3td-timeline-shell { display:grid; grid-template-columns:108px minmax(0,1fr); border-bottom:1px solid var(--line); }
@@ -356,7 +357,7 @@ window.addEventListener("wheel",event=>{
 },{capture:true,passive:false});
 
 function emptyState() {
-  return { version: 10, fps: 24, globalPrompt:"", secondPass:false, secondPassModel:"", secondPassHighSteps:4, selection: { start: 0, duration: 5 }, videoAudioEnabled: true, videoClips: [], images: [], audios: [], segmentConfig:{count:1,activeIndex:0,mode:"timeline",segments:createWindows([],1,5*24)} };
+  return { version: 10, fps: 24, globalPrompt:"", secondPass:false, secondPassModel:"", secondPassHighSteps:4, exportMode:"all", selection: { start: 0, duration: 5 }, videoAudioEnabled: true, videoClips: [], images: [], audios: [], segmentConfig:{count:1,activeIndex:0,mode:"timeline",segments:createWindows([],1,5*24)} };
 }
 
 function normalizedAssetIds(values, validIds) {
@@ -402,6 +403,7 @@ function normalizeState(raw) {
   base.secondPass = raw.secondPass === true;
   base.secondPassModel = String(raw.secondPassModel || "");
   base.secondPassHighSteps = Math.max(1, Math.floor(num(raw.secondPassHighSteps, 4)));
+  base.exportMode = raw.exportMode === "segments" ? "segments" : "all";
   base.selection.start = Math.max(0, num(raw.selection?.start, 0));
   base.selection.duration = Math.max(5 / 24, num(raw.selection?.duration, 5));
   base.videoAudioEnabled = raw.videoAudioEnabled !== false;
@@ -676,7 +678,7 @@ class TimelineDirectorUI {
         <section class="m3td-bin"><div class="m3td-bin-title"><span>${esc(tr("independentAudio",{count:0}))}</span><span>${esc(tr("dragSortAudio"))}</span></div><div class="m3td-bin-list" data-bin="audios"></div></section>
       </div>
       <div class="m3td-segments" hidden>
-        <div class="m3td-segment-head"><strong>${esc(tr("assignByPrompt"))}</strong><label class="m3td-segment-run m3td-select-all" ><input type="checkbox" data-action="selectAllSegments">${esc(tr("selectAllSegments"))}</label><span class="m3td-segment-note">${esc(tr("segmentNoteGlobal"))}</span></div>
+        <div class="m3td-segment-head"><strong>${esc(tr("assignByPrompt"))}</strong><label class="m3td-field">${esc(tr("exportMode"))} <select class="m3td-export-mode-select" data-field="exportMode"><option value="all">${esc(tr("exportModeAll"))}</option><option value="segments">${esc(tr("exportModeSegments"))}</option></select></label><label class="m3td-segment-run m3td-select-all" ><input type="checkbox" data-action="selectAllSegments">${esc(tr("selectAllSegments"))}</label><span class="m3td-segment-note">${esc(tr("segmentNoteGlobal"))}</span></div>
         <div class="m3td-segment-list"></div>
       </div>
       <div class="m3td-foot"><strong>${esc(tr("promptLabels"))}</strong><span class="m3td-tags"></span></div>
@@ -751,6 +753,7 @@ class TimelineDirectorUI {
     const secondPassInput = this.root.querySelector('[data-field="secondPass"]');
     const secondPassModelInput = this.root.querySelector('[data-field="secondPassModel"]');
     const secondPassHighStepsInput = this.root.querySelector('[data-field="secondPassHighSteps"]');
+    const exportModeSelect = this.root.querySelector('[data-field="exportMode"]');
     this.root.addEventListener("input", event => {
       if(this.hasSegmentWindows()&&(event.target===startInput||event.target===durInput))return;
       if (event.target === startInput) {
@@ -775,6 +778,10 @@ class TimelineDirectorUI {
         this.state.secondPassHighSteps=Math.max(1,Math.floor(num(secondPassHighStepsInput.value,4)));
         this.sync(false);
         this.setStatus(tr("secondPassHighStepsChanged",{steps:this.state.secondPassHighSteps}));
+      } else if (exportModeSelect && event.target === exportModeSelect) {
+        this.state.exportMode = exportModeSelect.value === "segments" ? "segments" : "all";
+        this.sync(false);
+        this.setStatus(tr(this.state.exportMode === "segments" ? "exportModeSegmentsOn" : "exportModeAllOn"));
       }
     });
     startInput.onchange = () => {if(this.hasSegmentWindows())this.editActiveWindow("move",num(startInput.value)*24);else this.render();};
@@ -889,6 +896,8 @@ class TimelineDirectorUI {
       secondPassHighStepsInput.value=this.state.secondPassHighSteps;
       secondPassHighStepsInput.disabled=!this.state.secondPass;
     }
+    const exportModeSelect=this.root.querySelector('[data-field="exportMode"]');
+    if(exportModeSelect)exportModeSelect.value=this.state.exportMode==="segments"?"segments":"all";
     this.root.querySelector('[data-field="selectionDuration"]').value = this.state.selection.duration.toFixed(2);
     this.root.querySelector('[data-field="zoom"]').value = this.zoom;
     this.root.querySelector('[data-field="segmentCount"]').value = this.segmentCountDraft;
