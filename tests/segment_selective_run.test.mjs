@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
-// Selective run — 搅拌手 (AIMixer/ComfyUI_MiniMaxH3_Director) segments semantics:
+// Selective run — AIMixer (AIMixer/ComfyUI_MiniMaxH3_Director) segments semantics:
 //   "Strictly honor 选择运行 — never force-sample unselected segments."
 // Only checked segments are re-sampled. Unchecked segments are filled from a
 // resolution-matched on-disk cache; if no cache exists they are SKIPPED from the
@@ -50,7 +50,7 @@ assert(fsSrc.includes('if not had_skips:\n            if locked_audio is not Non
   'locked audio master rebuild must be skipped when segments were omitted');
 
 // 6. Status + console report reflect strict selection.
-assert(fsSrc.includes('搅拌手 segments semantics'),
+assert(fsSrc.includes('AIMixer segments semantics'),
   'status must state the segments-semantics explicitly');
 assert(fsSrc.includes('无缓存跳过段'),
   'console must report skipped (no cache) segments');
@@ -94,7 +94,7 @@ for (const c of cases) {
   c.flags.forEach((f, i) => { if (!f) assert(!d.sampled.includes(i), c.label + ' (unchecked never sampled)'); });
 }
 
-// 7. Export mode: "segments" vs "all" (搅拌手 exportMode 语义移植).
+// 7. Export mode: "segments" vs "all" (AIMixer exportMode 语义移植).
 // segments mode: unchecked segments are ALWAYS skipped (no cache fill).
 // all mode: existing behavior preserved (cache fill for unchecked segments).
 assert(fsSrc.includes('export_mode = str(finite.get("export_mode") or "all").lower()'),
@@ -123,4 +123,4 @@ for (const c of segCases) {
   assert.deepEqual(d.skipped, c.flags.flatMap((f, i) => !f ? [i] : []), c.label + ' (skipped)');
 }
 
-console.log('segment selective run (搅拌手 segments semantics): PASS');
+console.log('segment selective run (AIMixer segments semantics): PASS');

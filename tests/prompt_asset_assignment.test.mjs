@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {runInNewContext} from 'node:vm';
 
 // A prompt's <Picture N>/<Audio N> addresses a slot of the independent library.
-// Per-segment bins override their matching slots (搅拌手 merge_indexed_refs),
+// Per-segment bins override their matching slots (AIMixer merge_indexed_refs),
 // all other slots keep the independent asset.  The old prompt→segment
 // assignment helpers were removed; this test guards that removal, the slot
 // merge wiring, and the still-live segment select-all helper.

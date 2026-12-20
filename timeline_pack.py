@@ -1,6 +1,6 @@
 """Director Pack import/export for MiniMax H3 Timeline Director.
 
-Ported from the AIMixer (AI搅拌手) ComfyUI-MiniMaxH3-Director director-pack
+Ported from the AIMixer ComfyUI-MiniMaxH3-Director director-pack
 feature: one zip carries the timeline JSON plus every referenced media file,
 so a whole shot list (prompts + reference images/audio/video) can be moved
 between machines or between the two director UIs.

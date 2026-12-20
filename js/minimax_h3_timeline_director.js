@@ -369,7 +369,7 @@ function normalizedAssetIds(values, validIds) {
   return result;
 }
 
-// Mirror the backend _merge_indexed_segment_assets slot merge (搅拌手
+// Mirror the backend _merge_indexed_segment_assets slot merge (AIMixer
 // merge_indexed_refs): the segment bin overrides matching slots, all other
 // slots keep the independent library. Used only for accurate tag counts.
 function mergedAssetIds(allAssets, binIds, limit, skipLocked=false) {
@@ -1920,7 +1920,7 @@ class TimelineDirectorUI {
   }
 }
 
-// 段生成进度（搅拌手同款）：后端构图展开后逐个执行段时广播，点亮时间线 GEN N。
+// 段生成进度（AIMixer同款）：后端构图展开后逐个执行段时广播，点亮时间线 GEN N。
 // 进度事件来自内部展开节点、不带 planner node_id；同一时刻只有一轮生成，
 // 故广播给所有导演台实例，各实例高亮自身对应的段号（无对应段则自然不亮）。
 function broadcastGenProgress(detail){

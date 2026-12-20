@@ -912,7 +912,7 @@ def _merge_indexed_segment_assets(
 ) -> list[Any]:
     """Merge a segment's material bin into the independent library by slot.
 
-    Mirrors 搅拌手 ``director.plan.merge_indexed_refs``: refs are keyed by slot
+    Mirrors AIMixer ``director.plan.merge_indexed_refs``: refs are keyed by slot
     index and the segment ref wins on conflict.  The independent library's
     visible upload order defines the common slots; the segment bin's drag order
     (asset ids) defines the segment slots.  Slots the segment did not occupy
@@ -957,7 +957,7 @@ def _timeline_for_prompt_index(
     With no connected prompt index, or with segment count zero, the unsegmented
     timeline is returned unchanged.  Once segmentation is enabled, the selected
     segment's time window is applied and its image/audio bins override the
-    matching slots of the independent library (搅拌手 ``merge_indexed_refs``
+    matching slots of the independent library (AIMixer ``merge_indexed_refs``
     semantics); all other slots keep the independent assets in upload order.
     """
 
@@ -1017,7 +1017,7 @@ def _timeline_for_prompt_index(
     if not isinstance(selected, dict):
         selected = {}
 
-    # 搅拌手 merge_indexed_refs semantics: this segment's bins override the
+    # AIMixer merge_indexed_refs semantics: this segment's bins override the
     # matching slots of the independent library; every other slot keeps its
     # independent asset in upload order.  A segment with empty bins still uses
     # the whole library, and <Picture N>/<Audio N> stay stable for every slot

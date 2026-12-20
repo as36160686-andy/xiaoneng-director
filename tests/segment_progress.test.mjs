@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
-// Live per-segment generation progress (mirrors AI搅拌手 report_director_progress):
+// Live per-segment generation progress (mirrors AIMixer report_director_progress):
 //   1) backend broadcasts minimax_h3_timeline_progress from inside the expanded graph
 //      so ComfyUI reports progress at execution time, not at composition time;
 //   2) front end lights up the matching timeline "GEN N" badge and writes a log line;

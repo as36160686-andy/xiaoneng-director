@@ -1,4 +1,4 @@
-"""Lightweight live sampling previews for MiniMax H3 (ported from AIMixer/搅拌手 ``director/tae_preview.py``).
+"""Lightweight live sampling previews for MiniMax H3 (ported from AIMixer ``director/tae_preview.py``).
 
 During SelfLift sampling we decode a handful of temporal frames from the live
 ``x0`` (the sampler's clean prediction) straight to a looping animated WebP and

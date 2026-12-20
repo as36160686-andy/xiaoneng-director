@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
 // Per-segment image/audio bins are now a real generation input, merged into
-// the independent library with 搅拌手 director.plan.merge_indexed_refs
+// the independent library with AIMixer director.plan.merge_indexed_refs
 // semantics: segment wins on the same slot, every other slot keeps the
 // independent asset, and locked soundtrack slots are excluded from the merge.
 
@@ -13,7 +13,7 @@ const jsSrc = readFileSync(new URL('../js/minimax_h3_timeline_director.js', impo
 assert(pySrc.includes('def _merge_indexed_segment_assets('),
   'backend must define the indexed slot-merge helper');
 assert(pySrc.includes('merge_indexed_refs'),
-  'backend docstring must reference 搅拌手 merge_indexed_refs semantics');
+  'backend docstring must reference AIMixer merge_indexed_refs semantics');
 assert(pySrc.includes('result["images"] = _merge_indexed_segment_assets('),
   'segment image bin must merge into the independent image library');
 assert(pySrc.includes('result["audios"] = _merge_indexed_segment_assets('),

@@ -58,7 +58,7 @@ def _cache_path(cache_key: str) -> Path:
 
 
 # ---------------------------------------------------------------------------
-# Segment-boundary VRAM/RAM cleanup (modelled after AI搅拌手's XB_VRAM_Cleanup).
+# Segment-boundary VRAM/RAM cleanup (modelled after AIMixer's XB_VRAM_Cleanup).
 # Controlled by env H3_SEGMENT_CLEANUP: off | light | full (default: light).
 #   light: gc.collect() + torch.cuda.empty_cache() + aimdo VBAR reset
 #   full : light + comfy.model_management.unload_all_models() + soft_empty_cache()
@@ -207,7 +207,7 @@ def _segment_cache_key(
 
 
 def _segment_index_path(index: int) -> Path:
-    """Stable per-segment-index cache file (AI搅拌手 ``seg_%04d`` convention).
+    """Stable per-segment-index cache file (AIMixer ``seg_%04d`` convention).
 
     Unlike the content fingerprint, this path only depends on the segment's
     position on the timeline, so an unselected segment can be filled from disk
@@ -521,7 +521,7 @@ class MiniMaxH3SegmentLatentCacheSave(io.ComfyNode):
 
     Writes two files: a content-fingerprint file (``cache_key``) for exact
     reuse when nothing changed, and a stable per-segment-index file
-    (``segment_index``) that survives prompt/material edits so the AI搅拌手
+    (``segment_index``) that survives prompt/material edits so the AIMixer
     style「选择运行」can fill unselected segments from disk.
     """
 
@@ -604,7 +604,7 @@ class MiniMaxH3SegmentIndexCacheLoad(io.ComfyNode):
 
     The file name depends only on the segment's timeline position (``seg_0000.pt``,
     ``seg_0001.pt``, …), so this works across runs even after the segment's prompt
-    or reference materials have changed — matching AI搅拌手's「选择运行」semantics.
+    or reference materials have changed — matching AIMixer's「选择运行」semantics.
     """
 
     @classmethod
@@ -723,7 +723,7 @@ class MiniMaxH3SegmentAudioRestore(io.ComfyNode):
     """Decode a segment's real audio from its (possibly cached) AV latent and
     frame-align it to the picture.
 
-    This is the graph-based counterpart of AI搅拌手's
+    This is the graph-based counterpart of AIMixer's
     ``audio_export._merge_generated_segment_audios``: every piece is resampled to
     one common rate, stereo-aligned, and padded/trimmed to the exact picture
     frame count before concatenation.  Two bugs came from skipping that step:
@@ -778,7 +778,7 @@ class MiniMaxH3SegmentAudioRestore(io.ComfyNode):
                 print(f"[H3音频恢复] AV latent 解码音轨失败，回退静音: {exc}")
                 wave = None
 
-        # Normalize channel count to stereo, like 搅拌手's _align_audio_channels.
+        # Normalize channel count to stereo, like AIMixer's _align_audio_channels.
         if wave is not None:
             if wave.ndim == 2:
                 wave = wave.unsqueeze(0)
@@ -850,7 +850,7 @@ class MiniMaxH3SegmentVRAMCleanup(io.ComfyNode):
 class MiniMaxH3SegmentProgress(io.ComfyNode):
     """Internal: log + broadcast the current generation segment, pass latent through.
 
-    AIMixer/搅拌手 reports segment progress from its Python loop via
+    AIMixer reports segment progress from its Python loop via
     ``report_director_progress()``.  This plug-in expands a finite plan into a
     static acyclic graph (``enable_expand``), so sampling happens later when
     ComfyUI executes the expanded nodes — not while the plan is built.  To get
@@ -925,7 +925,7 @@ class MiniMaxH3SegmentProgress(io.ComfyNode):
 class MiniMaxH3SegmentPreviewPush(io.ComfyNode):
     """Internal: push a low-resolution preview of a just-generated segment.
 
-    AIMixer/搅拌手 feeds samples back to its live-sample preview panel via
+    AIMixer feeds samples back to its live-sample preview panel via
     ``report_director_segment_preview()`` → ``send_sync("minimax_director_preview")``.
     This plug-in expands a finite plan into a static graph; sampling happens when
     ComfyUI executes the expanded nodes.  This pass-through node is spliced right
@@ -2416,12 +2416,12 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
             if second_pass else None
         )
         run_flags = _segment_run_flags(finite)
-        # 导出方式（搅拌手导演台 exportMode 语义移植）：
+        # 导出方式（AIMixer 导演台 exportMode 语义移植）：
         #   "all"（全部导出）  = 只采样勾选段；未勾选段用磁盘缓存填充，成片是完整时间线。
         #   "segments"（分段导出）= 只采样勾选段；未勾选段直接跳过（不读缓存、不进成片）。
         export_mode = str(finite.get("export_mode") or "all").lower()
         segments_export = export_mode == "segments"
-        # 搅拌手导演台（AIMixer/ComfyUI_MiniMaxH3_Director）的「选择运行」语义：
+        # AIMixer 导演台（AIMixer/ComfyUI_MiniMaxH3_Director）的「选择运行」语义：
         #   只重新采样勾选段；未勾选段用磁盘段缓存（或源视频透传）填充，成片仍是
         #   完整时间线。段间衔接优先用本轮刚采出的 latent，取不到就从磁盘按段号
         #   读上一段缓存——所以单独重跑某段、或换会话后，前后分段依然能连起来。
@@ -2437,7 +2437,7 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
         skipped_indices = [i + 1 for i, flag in enumerate(run_flags) if not flag]
         # 本轮真实重新采样的段（用于报告与磁盘填充判断）。
         resampled_indices: set[int] = set()
-        # 搅拌手语义：未勾选且当前分辨率无可用缓存的段会被跳过（不进成片、
+        # AIMixer语义：未勾选且当前分辨率无可用缓存的段会被跳过（不进成片、
         # 不重采样、不报错、不让整轮失败）。composed_indices 记录真正进入成片
         # 的原始段号，其在列表中的位置即成片拼接序号，用于裁头/续接判断。
         skipped_numbers: list[int] = []
@@ -2455,7 +2455,7 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                 finite, index, seed, continue_audio_latent, ref_image_size,
                 model, sampler, sigmas,
             )
-            # 搅拌手导演台（AIMixer）「选择运行」完整语义（照其决策架构移植，
+            # AIMixer 导演台（AIMixer）「选择运行」完整语义（照其决策架构移植，
             # 非简单 copy 某个函数）：见 executor_core.py 1798-1945 行——
             #   勾选段        → 重采样（never force-sample unselected segments）；
             #   未勾选+有缓存  → 磁盘缓存填充（精确→stale→源视频透传）；
@@ -2474,7 +2474,7 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                 has_cache = _segment_has_usable_cache(index, cache_key, target_spatial)
                 if not has_cache:
                     skipped_numbers.append(number)
-                    # 醒目警告（搅拌手 skipped_no_cache 语义）：逐段高亮打印，
+                    # 醒目警告（AIMixer skipped_no_cache 语义）：逐段高亮打印，
                     # 避免一行普通 print 被 seeder/进度日志淹没而看不出空跑。
                     print(
                         f"\n[H3跳过警告] ⚠ Segment {number}/{finite['segment_count']}："
@@ -2500,7 +2500,7 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                     # 用「成片拼接序号」而非原始段号：跳过的段不占位置，成片首段
                     # (compose_index==0) 独立起播，其后各段用上一个成片段的尾帧续接。
                     # 若某勾选段的前一个成片段被跳过、无 previous_latent，则退化为
-                    # 独立起播（搅拌手遇到透传/无缓存前段时也跳过段间引导）。
+                    # 独立起播（AIMixer遇到透传/无缓存前段时也跳过段间引导）。
                     "iteration": compose_index, "overlap_frames": overlap,
                     "continue_audio_latent": bool(continue_audio_latent) and not fixed_audio,
                     "model": model, "sigmas": sigmas,
@@ -2528,7 +2528,7 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                         "MiniMaxH3LockAudioLatent", id=f"fixed_audio_latent_{number}",
                         target_latent=sampling_latent, audio_latent=encoded_audio.out(0),
                     ).out(0)
-                # 段进度上报（搅拌手同款）：串进采样链，ComfyUI 执行到此处即代表
+                # 段进度上报（AIMixer同款）：串进采样链，ComfyUI 执行到此处即代表
                 # 本段即将开始生成——控制台打印进度 + WebSocket 点亮时间线 GEN N。
                 # 放在采样之前而非之后，采样耗时期间 GEN N 会持续亮起，直到下一段。
                 progress = graph.node(
@@ -2605,7 +2605,7 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
             decoded_images = graph.node(
                 "VAEDecode", id=f"decode_video_{number}", samples=sampled_latent, vae=vae,
             )
-            # 生成过程低清预览（搅拌手同款）：本段画面刚解码出来即抽帧编码成
+            # 生成过程低清预览（AIMixer同款）：本段画面刚解码出来即抽帧编码成
             # animated WebP 推给前端，复用时间线导演台的「低清视频监看」面板
             # 显示正在生成的段。纯透传，不改变画面链；预览失败不影响成片。
             images = graph.node(
@@ -2613,7 +2613,7 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                 images=decoded_images.out(0),
                 segment=number, segment_total=int(finite["segment_count"]),
             )
-            # 音频恢复（搅拌手同款）：勾选段与未勾选段都用同一个音频恢复节点——
+            # 音频恢复（AIMixer同款）：勾选段与未勾选段都用同一个音频恢复节点——
             # 从本段 AV latent（刚采样的 或 磁盘缓存的）解出真实音轨，统一采样率/
             # 声道，并按本段贡献的帧数 pad/trim 到精确帧长。这样：
             #   ① 未勾选段不再静音填充，之前跑过的段落音频得以保留；
@@ -2656,7 +2656,7 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                     audio1=merged_audio, audio2=current_audio, direction="after",
                 )
                 merged_images, merged_audio = current_images, audio_join.out(0)
-            # Segment-boundary cleanup (AI搅拌手-style): insert a passthrough
+            # Segment-boundary cleanup (AIMixer-style): insert a passthrough
             # node between this segment and the next so ComfyUI's topological
             # scheduler frees VRAM/RAM only after this segment is fully done.
             # The latent is passed through unchanged; ``any_input`` depends on
@@ -2672,7 +2672,7 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
 
         target_output_frames = int(finite.get("target_output_frames") or 0)
         had_skips = bool(skipped_numbers)
-        # 全军覆没硬报错（搅拌手 `if not output_chunks: raise` 语义）：
+        # 全军覆没硬报错（AIMixer `if not output_chunks: raise` 语义）：
         # 所有段都被跳过 = 本轮没有任何段进入成片，merged_images 为 None。
         # 此前这种情况会静默产出一个空成片、日志只显示 0.01 秒完成，
         # 用户完全看不出「其实一段都没生成」。现在直接报错并给出处置指引。
@@ -2687,12 +2687,12 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                 f"\n当前状态：勾选段 {sorted(i + 1 for i in active_indices) or '无'}；"
                 f"跳过段 {sorted(skipped_numbers)}。"
             )
-        # 搅拌手语义：无跳段时成片是完整时间线，output_trim / audio_master 照常
+        # AIMixer语义：无跳段时成片是完整时间线，output_trim / audio_master 照常
         # 把自动分段 padding 裁回源时长。一旦有段被跳过，成片由「参与段」拼接、
         # 合法地短于完整时间线：此时若仍按完整帧数裁剪会因帧数不足而报错，
         # 若仍用锁定/静音 master 会生成比画面更长的音轨。故跳段时跳过这两步，
         # 保留逐段拼接的 merged_images / merged_audio（帧数天然对齐，等价于
-        # 搅拌手「skipped 段从 merge 中省略」的行为）。
+        # AIMixer「skipped 段从 merge 中省略」的行为）。
         if target_output_frames > 0 and not had_skips:
             output_trim = graph.node(
                 "MiniMaxH3FiniteOutputTrim", id="trim_auto_segment_output",
@@ -2790,7 +2790,7 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                 i + 1 for i in composed_indices if i not in resampled_indices
             )
             status += (
-                f" Selective run (AIMixer/搅拌手 segments semantics): only checked segments "
+                f" Selective run (AIMixer segments semantics): only checked segments "
                 f"{checked_numbers} are re-sampled (never force-sample unselected segments); "
                 f"segments {fill_numbers} are filled from resolution-matched disk cache. "
             )
@@ -2811,10 +2811,10 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                 f"缓存填充段 {fill_numbers}；"
                 f"无缓存跳过段 {sorted(skipped_numbers) if had_skips else []}；"
                 f"参与成片 {len(composed_indices)}/{finite['segment_count']} 段"
-                f"（{'搅拌手跳过语义，成片省略跳段' if had_skips else '完整时间线'}）。"
+                f"（{'AIMixer跳过语义，成片省略跳段' if had_skips else '完整时间线'}）。"
             )
             if had_skips:
-                # 汇总报告（搅拌手 skipped_no_cache 汇总语义）：把本轮所有被
+                # 汇总报告（AIMixer skipped_no_cache 汇总语义）：把本轮所有被
                 # 跳过的段号集中列出并附处置指引，避免逐段警告被日志冲散后
                 # 用户仍不知道「成片短了、少了哪几段」。
                 print(

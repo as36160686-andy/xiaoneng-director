@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
-// Per-segment low-resolution generation preview (mirrors AI搅拌手
+// Per-segment low-resolution generation preview (mirrors AIMixer
 // report_director_segment_preview → minimax_director_preview → live-sample panel):
 //   1) backend splices a pass-through node after each segment's VAEDecode that
 //      encodes a low-res animated WebP and broadcasts minimax_h3_timeline_preview;

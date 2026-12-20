@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
 // Selective-run audio retention + long-video A/V sync.
-// Root causes fixed (mirroring AI搅拌手 audio_export._merge_generated_segment_audios):
+// Root causes fixed (mirroring AIMixer audio_export._merge_generated_segment_audios):
 //   1) unselected (cache-filled) segments used MiniMaxH3SegmentAudioFill = silence,
 //      so previously rendered segments lost their audio in a selective run.
 //      Now every segment restores real audio from its (possibly cached) AV latent.
@@ -50,7 +50,7 @@ assert(fsSrc.includes('trim_audio_head=False,'),
 assert(!fsSrc.includes('"MiniMaxH3FiniteAudioTrimTail", id=f"trim_audio_tail_'),
   'the old per-join audio tail trim must be removed from the loop');
 
-// 6. Final whole-timeline alignment still present (搅拌手 total_frames trim).
+// 6. Final whole-timeline alignment still present (AIMixer total_frames trim).
 assert(fsSrc.includes('"MiniMaxH3FiniteOutputTrim", id="trim_auto_segment_output"'),
   'final whole-timeline output trim must remain for the no-skip path');
 

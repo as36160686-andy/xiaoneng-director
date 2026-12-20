@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 
-// Segment-boundary VRAM/RAM cleanup, modelled after AI搅拌手's XB_VRAM_Cleanup.
+// Segment-boundary VRAM/RAM cleanup, modelled after AIMixer's XB_VRAM_Cleanup.
 // These are source-level guards + a behavioural test of the pure mode selector,
 // because the cleanup body itself needs ComfyUI's CUDA/model_management runtime.
 
