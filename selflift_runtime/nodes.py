@@ -123,6 +123,77 @@ def _splice_previous_low_tail(low_video, previous_low_carry, prefix_steps):
     return output
 
 
+def _interrupt_wrapper_enabled() -> bool:
+    """Per-denoiser interrupt guard for the high-resolution pass (default on)."""
+    return os.environ.get("H3_SELFLIFT_INTERRUPT_WRAPPER", "1") != "0"
+
+
+def _preload_high_enabled() -> bool:
+    """Pre-load the high-res model before sampling so DynamicVRAM's first-call
+    initialization is not hidden inside the first denoiser call (default on)."""
+    return os.environ.get("H3_SELFLIFT_PRELOAD_HIGH", "1") != "0"
+
+
+def _wrap_model_for_interruption(patcher):
+    """Return a patcher whose denoiser call checks for "stop" on every step.
+
+    The high-resolution pass used to rely solely on ``callback_high`` for
+    interrupt checks.  That callback only runs *after* a denoiser evaluation,
+    so when DynamicVRAM (comfy-aimdo) stalls inside the very first ``model()``
+    call at large resolutions (e.g. 1280x736 on an 8 GB card), the callback is
+    never reached and the UI "stop" button appears dead -- ComfyUI had already
+    set the interrupt flag, but no executed code path checked it.
+
+    ComfyUI calls ``model_options["model_function_wrapper"]`` on every denoiser
+    evaluation from inside ``comfy.samplers.sample``.  We wrap the *existing*
+    wrapper (e.g. the TeaCache one) rather than replacing it, so caching keeps
+    working, and check the interrupt flag before delegating.  This puts a
+    checkpoint at the earliest possible point of every step, including step 1.
+    """
+    if not _interrupt_wrapper_enabled():
+        return patcher
+    options = patcher.model_options
+    previous = options.get("model_function_wrapper")
+
+    def interrupting_wrapper(apply_model, args):
+        comfy.model_management.throw_exception_if_processing_interrupted()
+        if previous is not None:
+            return previous(apply_model, args)
+        return apply_model(args["input"], args["timestep"], **args["c"])
+
+    cloned = patcher.clone()
+    cloned.model_options["model_function_wrapper"] = interrupting_wrapper
+    return cloned
+
+
+def _preload_high_model(patcher, latent, seed):
+    """Force DynamicVRAM to load the high-res model before the sampling loop.
+
+    With comfy-aimdo, the first ``model()`` call performs host-buffer/VBAR
+    initialization.  At large latent sizes this can stall badly on 8 GB cards
+    and, because it happens inside the sampler, sidesteps our interrupt checks.
+    Doing it here -- right after an explicit interrupt check and with a log
+    line -- moves that work to a visible, interruptible point.
+    """
+    if not _preload_high_enabled():
+        return
+    comfy.model_management.throw_exception_if_processing_interrupted()
+    try:
+        memory_required = comfy.model_management.module_size(patcher.model)
+        comfy.model_management.load_models_gpu([patcher], memory_required=memory_required)
+        logging.info(
+            "[TimelineDirector SelfLift] high-res model pre-loaded before sampling "
+            "(params=%.0fM, aimdo=%s)",
+            memory_required / (1024 ** 2),
+            bool(getattr(comfy.model_management, "aimdo_enabled", False)),
+        )
+    except comfy.model_management.InterruptProcessingException:
+        raise
+    except Exception as exc:
+        # Preloading is an optimization: never fail a run because of it.
+        logging.warning("[TimelineDirector SelfLift] high-res preload skipped: %s", exc)
+
+
 def _sampler_function_name(sampler) -> str:
     """Read the sampling kernel name without assuming a specific ComfyUI class.
 
@@ -988,12 +1059,22 @@ def progressive_sample(model, positive, negative, vae, latent_image, sampler, si
 
             if highres_tiling:
                 logging.debug("[TimelineDirector two-stage] automatic high-resolution tiling enabled")
-            out = comfy.samplers.sample(high_model, resume_noise, positive, negative, cfg, model.load_device,
-                                        sampler, sigmas[transition_step:], high_model.model_options,
+
+            # High-resolution stop/hang protection.  Wrap the denoiser so every
+            # step (including the first one) checks the interrupt flag before
+            # entering model(); then force DynamicVRAM's first-call model load
+            # to happen here, after an explicit interrupt check, instead of
+            # inside sample_euler's first denoiser call where the UI "stop"
+            # button could not reach any checkpoint.
+            high_sample_model = _wrap_model_for_interruption(high_model)
+            _preload_high_model(high_sample_model, resume_latent, seed)
+            comfy.model_management.throw_exception_if_processing_interrupted()
+            out = comfy.samplers.sample(high_sample_model, resume_noise, positive, negative, cfg, model.load_device,
+                                        sampler, sigmas[transition_step:], high_sample_model.model_options,
                                         latent_image=resume_latent, denoise_mask=high_noise_mask,
                                         callback=callback_high,
                                         disable_pbar=disable_pbar, seed=seed)
-            del resume_latent, resume_noise
+            del resume_latent, resume_noise, high_sample_model
             if high_evaluations != total_steps - transition_step:
                 raise RuntimeError(f"SelfLift: expected {total_steps - transition_step} high-resolution callbacks, received {high_evaluations}; check sampler wrappers")
         del next_streams
