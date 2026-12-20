@@ -300,6 +300,15 @@ class MiniMaxH3FiniteSegmentVideoSampler(io.ComfyNode):
                 io.Combo.Input("ref_image_size", options=["match", "max"], default="match"),
                 io.Boolean.Input("live_preview", display_name="低清实时预览", default=True),
                 io.Int.Input("live_preview_every", display_name="预览间隔(步)", default=2, min=1, max=1000),
+                io.Combo.Input(
+                    "segment_cleanup", display_name="段间显存清理",
+                    options=["auto", "off", "light", "full"], default="auto",
+                    tooltip=(
+                        "auto=跟随环境变量H3_SEGMENT_CLEANUP(默认light); "
+                        "off=不清理; light=gc+清缓存+重置aimdo水位; "
+                        "full=再卸载所有模型(显存最省,每段多耗几秒)。"
+                    ),
+                ),
             ],
             outputs=[
                 io.Latent.Output(display_name="Last Sampled Latent"),
@@ -310,7 +319,7 @@ class MiniMaxH3FiniteSegmentVideoSampler(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, model, clip, vae, audio_vae, finite_plan, sampler, sigmas, seed, continue_audio_latent, ref_image_size="match", live_preview=True, live_preview_every=2):
+    def execute(cls, model, clip, vae, audio_vae, finite_plan, sampler, sigmas, seed, continue_audio_latent, ref_image_size="match", live_preview=True, live_preview_every=2, segment_cleanup="auto"):
         finite = _require_finite_plan(finite_plan)
         graph = GraphBuilder()
         initialized = graph.node(
@@ -397,7 +406,14 @@ class MiniMaxH3FiniteSegmentVideoSampler(io.ComfyNode):
                 state=state, sampled_latent=sampled_latent, vae=vae, audio_vae=audio_vae,
                 iteration_index=index,
             )
-            state = archived.out(0)
+            # Segment-boundary VRAM cleanup, tier controlled by the node widget.
+            # Passthrough (out 2) carries the archive state into the next segment
+            # so ComfyUI runs cleanup only after this segment is fully archived.
+            cleanup = graph.node(
+                "MiniMaxH3SegmentVRAMCleanup", id=f"video_seg_cleanup_{number}",
+                any_input=archived.out(0), segment_label=segment_label, mode=segment_cleanup,
+            )
+            state = cleanup.out(2)
         output = graph.node("MiniMaxH3SegmentVideoOutput", id="segment_video_output", state=state)
         return io.NodeOutput(
             output.out(0), output.out(1), output.out(2), output.out(3), expand=graph.finalize(),

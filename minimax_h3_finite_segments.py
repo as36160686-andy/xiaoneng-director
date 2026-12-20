@@ -65,7 +65,17 @@ def _cache_path(cache_key: str) -> Path:
 # The cache reset matters on DynamicVRAM (comfy-aimdo) systems: torch's cache
 # alone does not release pages that aimdo keeps pinned behind its VBAR watermark.
 # ---------------------------------------------------------------------------
-def _segment_cleanup_mode() -> str:
+def _segment_cleanup_mode(explicit: str = "") -> str:
+    """Resolve the cleanup tier.
+
+    ``explicit`` comes from the sampler node's ``segment_cleanup`` widget.  A
+    concrete value (off/light/full) wins over the environment variable so the
+    user can change tiers without restarting ComfyUI.  ``auto``/empty keeps the
+    legacy behaviour of reading H3_SEGMENT_CLEANUP (default light).
+    """
+    requested = str(explicit or "").strip().lower()
+    if requested in ("off", "light", "full"):
+        return requested
     try:
         mode = os.environ.get("H3_SEGMENT_CLEANUP", "light").strip().lower()
     except Exception:
@@ -97,9 +107,9 @@ def _aimdo_reset_watermark() -> bool:
         return False
 
 
-def _segment_cleanup(segment_label: str = "") -> str:
+def _segment_cleanup(segment_label: str = "", explicit_mode: str = "") -> str:
     """Run the configured cleanup at a segment boundary. Returns a short report."""
-    mode = _segment_cleanup_mode()
+    mode = _segment_cleanup_mode(explicit_mode)
     if mode == "off":
         return ""
     import comfy.model_management as mm
@@ -836,15 +846,22 @@ class MiniMaxH3SegmentVRAMCleanup(io.ComfyNode):
                 io.AnyType.Input("any_input", optional=True),
                 io.Latent.Input("latent", optional=True),
                 io.String.Input("segment_label", default="", force_input=True),
+                io.Combo.Input(
+                    "mode", options=["auto", "off", "light", "full"], default="auto",
+                    tooltip="auto follows H3_SEGMENT_CLEANUP env; off/light/full override it here.",
+                ),
             ],
-            outputs=[io.Latent.Output(), io.String.Output(display_name="Cleanup Report")],
+            outputs=[
+                io.Latent.Output(),
+                io.String.Output(display_name="Cleanup Report"),
+                io.AnyType.Output(display_name="Passthrough"),
+            ],
         )
 
     @classmethod
-    def execute(cls, any_input=None, latent=None, segment_label=""):
-        del any_input  # execution-order dependency only
-        report = _segment_cleanup(segment_label)
-        return io.NodeOutput(latent, report)
+    def execute(cls, any_input=None, latent=None, segment_label="", mode="auto"):
+        report = _segment_cleanup(segment_label, mode)
+        return io.NodeOutput(latent, report, any_input)
 
 
 class MiniMaxH3SegmentProgress(io.ComfyNode):
@@ -2367,6 +2384,15 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                 io.Combo.Input("ref_image_size", options=["match", "max"], default="match"),
                 io.Boolean.Input("live_preview", display_name="低清实时预览", default=True),
                 io.Int.Input("live_preview_every", display_name="预览间隔(步)", default=2, min=1, max=1000),
+                io.Combo.Input(
+                    "segment_cleanup", display_name="段间显存清理",
+                    options=["auto", "off", "light", "full"], default="auto",
+                    tooltip=(
+                        "auto=跟随环境变量H3_SEGMENT_CLEANUP(默认light); "
+                        "off=不清理; light=gc+清缓存+重置aimdo水位; "
+                        "full=再卸载所有模型(显存最省,每段多耗几秒)。显存不足导致二采卡死时试试full。"
+                    ),
+                ),
             ],
             outputs=[
                 io.Latent.Output(display_name="Last Sampled Latent"),
@@ -2380,7 +2406,7 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
     def execute(
         cls, model, clip, vae, audio_vae, finite_plan, sampler, sigmas, seed,
         continue_audio_latent, ref_image_size="match",
-        live_preview=True, live_preview_every=2,
+        live_preview=True, live_preview_every=2, segment_cleanup="auto",
     ):
         finite = _require_finite_plan(finite_plan)
         # Reset per-run fallback state so shape assignment / caches don't leak
@@ -2664,7 +2690,7 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
             cleanup = graph.node(
                 "MiniMaxH3SegmentVRAMCleanup", id=f"seg_cleanup_{number}",
                 any_input=finalized.out(1), latent=sampled_latent,
-                segment_label=segment_label,
+                segment_label=segment_label, mode=segment_cleanup,
             )
             previous_latent = cleanup.out(0)
             previous_images = images.out(0)
