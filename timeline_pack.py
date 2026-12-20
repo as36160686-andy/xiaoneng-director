@@ -307,9 +307,14 @@ def _map_director_pack(extracted: Path, pack_id: str) -> dict:
         "version": 10,
         "fps": 24,
         "globalPrompt": "",
-        "secondPass": False,
-        "secondPassModel": "",
-        "secondPassHighSteps": 4,
+        # Director-pack import defaults (operator preference): always land with
+        # the second/high-resolution pass ON, the H3 3D bf16 latent upscaler
+        # selected, and 2 high-resolution steps. These are unconditional so a
+        # pack that omits (or disables) the field still opens in the preferred
+        # two-stage configuration; the operator can still change it afterwards.
+        "secondPass": True,
+        "secondPassModel": "minimax_h3_latent_upscaler_3d_bf16.safetensors",
+        "secondPassHighSteps": 2,
         "selection": {"start": 0, "duration": 5},
         "videoAudioEnabled": True,
         "videoClips": [],
