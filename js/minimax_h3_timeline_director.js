@@ -1842,9 +1842,8 @@ class TimelineDirectorUI {
         throw new Error(stats.error||tr("clearCacheStatsFailed",{status:statsResponse.status}));
       }
       const size=formatBytes(stats.bytes);
-      if(!Number(stats.count||0)&&!options.confirmMessage){
-        // 工具栏按钮：没有缓存文件则无需打扰。导入导演包传了 confirmMessage，
-        // 即使当前无缓存也要弹出确认，保证「每次导入都询问是否清理」。
+      if(!Number(stats.count||0)){
+        // 没有缓存文件则无需打扰用户（含导入导演包场景）：静默略过、不弹确认。
         if(!options.quiet)this.setStatus(tr("cacheCleared",{count:0,size}));
         return {deleted:0,freed:0,noCache:true};
       }
