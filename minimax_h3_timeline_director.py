@@ -73,14 +73,6 @@ _MEDIA_INFO_SEMAPHORE = asyncio.Semaphore(MEDIA_INFO_CONCURRENCY)
 _PREVIEW_SEMAPHORE = asyncio.Semaphore(PREVIEW_CONCURRENCY)
 
 TimelinePlan = io.Custom("MINIMAX_H3_TIMELINE_PLAN")
-PresetData = io.Custom("MINIMAX_H3_TIMELINE_PRESET")
-PromptMediaBundle = io.Custom("MINIMAX_H3_OMNI_MEDIA_BUNDLE")
-PROMPT_REWRITER_OPTIONS = io.Custom("H3_REWRITER_OPTIONS")
-OMNI_REWRITER_DIRECTORY = "MiniMax-H3-Prompt-Rewriter-ComfyUI"
-OMNI_MISSING_MODEL = "Install MiniMax-H3-Prompt-Rewriter-ComfyUI first"
-# The bridge node is verified against this upstream version. Major/minor mismatches
-# only emit a warning; arrange/rewrite_omni failures become readable compatibility errors.
-OMNI_ADAPTED_VERSION = "0.17"
 
 
 class TrimmedTimelineVideo(VideoInput):
@@ -152,116 +144,6 @@ class TrimmedTimelineVideo(VideoInput):
 
     def get_container_format(self):
         return self._delegate.get_container_format()
-
-
-def _load_omni_rewriter():
-    """Load the optional Prompt Rewriter plugin without making it mandatory."""
-
-    try:
-        return importlib.import_module("minimax_h3_rewriter.writer_omni")
-    except ModuleNotFoundError as first_error:
-        for custom_nodes_root in folder_paths.get_folder_paths("custom_nodes"):
-            candidate = Path(custom_nodes_root) / OMNI_REWRITER_DIRECTORY
-            if candidate.is_dir() and str(candidate) not in sys.path:
-                sys.path.insert(0, str(candidate))
-                try:
-                    return importlib.import_module("minimax_h3_rewriter.writer_omni")
-                except ModuleNotFoundError:
-                    continue
-        raise RuntimeError(
-            "MiniMax-H3-Prompt-Rewriter-ComfyUI is missing; install it before using the H3 Omni media prompt bridge."
-        ) from first_error
-
-
-def _omni_version() -> str:
-    """Best-effort version of the installed rewriter plugin ('' when unknown)."""
-
-    try:
-        module = _load_omni_rewriter()
-        root = Path(module.__file__).resolve().parents[1]
-        pyproject = root / "pyproject.toml"
-        if pyproject.is_file():
-            import tomllib
-
-            with pyproject.open("rb") as handle:
-                data = tomllib.load(handle)
-            project = data.get("project") or data.get("tool", {}).get("poetry", {})
-            version = project.get("version")
-            if version:
-                return str(version)
-    except Exception:
-        pass
-    return ""
-
-
-def _omni_compatibility_warning() -> str | None:
-    """Explain when the installed rewriter version is not the one this bridge targets."""
-
-    installed = _omni_version()
-    if not installed:
-        return None
-    if tuple(installed.split(".")[:2]) == tuple(OMNI_ADAPTED_VERSION.split(".")):
-        return None
-    return (
-        f"Detected MiniMax-H3-Prompt-Rewriter-ComfyUI v{installed}; "
-        f"the Omni media prompt bridge targets v{OMNI_ADAPTED_VERSION}. "
-        "If execution fails, pin the rewriter to v0.17.x."
-    )
-
-
-def _omni_interface_error(operation: str, exc: Exception) -> RuntimeError:
-    installed = _omni_version() or "unknown"
-    return RuntimeError(
-        f"MiniMax-H3-Prompt-Rewriter-ComfyUI v{installed} is incompatible with the Omni "
-        f"media prompt bridge (targeting v{OMNI_ADAPTED_VERSION}): {operation} failed: {exc}.\n"
-        "Pin the rewriter to v0.17.x or update this plugin and try again."
-    )
-
-
-def _call_omni_rewrite(module, **kwargs):
-    """Call rewrite_omni with only the keyword arguments the installed version accepts.
-
-    Newer versions may rename or drop parameters; passing only the parameters
-    present in the live signature keeps a minor upstream drift from crashing.
-    """
-
-    signature = inspect.signature(module.rewrite_omni)
-    accepted = {
-        name
-        for name, parameter in signature.parameters.items()
-        if parameter.kind
-        in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
-    }
-    filtered = {name: value for name, value in kwargs.items() if name in accepted}
-    dropped = sorted(set(kwargs) - set(filtered))
-    if dropped:
-        log.warning("Omni rewrite_omni ignored undeclared arguments: %s", ", ".join(dropped))
-    return module.rewrite_omni(**filtered)
-
-
-def _omni_schema_choices() -> tuple[list[str], list[str], list[str]]:
-    try:
-        module = _load_omni_rewriter()
-        return (
-            [str(value).upper() for value in module.TASKS],
-            [str(value) for value in module.model_choices()],
-            [str(value) for value in module.QUANTIZATIONS],
-        )
-    except Exception:
-        return ["REF2AV"], [OMNI_MISSING_MODEL], ["nf4", "int8", "bfloat16", "float16"]
-
-
-def _closest_omni_resolution(width: int, height: int) -> str:
-    choices = {
-        "21:9": 21 / 9,
-        "16:9": 16 / 9,
-        "4:3": 4 / 3,
-        "1:1": 1.0,
-        "3:4": 3 / 4,
-        "9:16": 9 / 16,
-    }
-    ratio = max(1, int(width)) / max(1, int(height))
-    return min(choices, key=lambda name: abs(math.log(ratio / choices[name])))
 
 
 def _upload_root() -> Path:
@@ -1686,10 +1568,6 @@ class MiniMaxH3TimelinePlanner(io.ComfyNode):
             ),
             category="model/conditioning/minimax",
             inputs=[
-                PresetData.Input(
-                    "import_preset", display_name="Import Preset", optional=True,
-                    tooltip="Optional local preset loaded by MiniMax H3 Local Preset Loader.",
-                ),
                 io.Int.Input(
                     "prompt_index", display_name="Prompt Index", optional=True,
                     force_input=True, tooltip=(
@@ -1707,7 +1585,6 @@ class MiniMaxH3TimelinePlanner(io.ComfyNode):
             ],
             outputs=[
                 TimelinePlan.Output(display_name="Material Plan"),
-                PromptMediaBundle.Output(display_name="Omni Media Bundle"),
                 io.Custom("MINIMAX_H3_FINITE_SEGMENT_PLAN").Output(display_name="Segment Plan"),
             ],
             hidden=[io.Hidden.unique_id],
@@ -1715,42 +1592,15 @@ class MiniMaxH3TimelinePlanner(io.ComfyNode):
 
     @classmethod
     def execute(
-        cls, width, height, generation_seconds, timeline_data="", import_preset=None,
+        cls, width, height, generation_seconds, timeline_data="",
         prompt_index=None, unique_id=None,
     ) -> io.NodeOutput:
         source_timeline_data = timeline_data
         source_width, source_height = width, height
         source_seconds = generation_seconds
-        if import_preset is not None:
-            if not isinstance(import_preset, dict) or import_preset.get("type") != "MINIMAX_H3_TIMELINE_PRESET":
-                raise ValueError("Import Preset must come from MiniMax H3 Local Preset Loader")
-            preset_timeline = import_preset.get("timeline")
-            if not isinstance(preset_timeline, dict):
-                raise ValueError("The imported preset is missing timeline configuration")
-            source_timeline_data = json.dumps(preset_timeline, ensure_ascii=False)
-            source_width = int(import_preset.get("width") or width)
-            source_height = int(import_preset.get("height") or height)
-            source_seconds = float(import_preset.get("generation_seconds") or generation_seconds)
         complete_plan = _create_timeline_plan(
             source_timeline_data, source_width, source_height, source_seconds, None
         )
-        if import_preset is not None and unique_id is not None:
-            sender = getattr(PromptServer.instance, "send_sync", None)
-            if callable(sender):
-                payload = {
-                    "node_id": str(unique_id),
-                    "name": str(import_preset.get("name") or "preset"),
-                    "preset_type": str(import_preset.get("preset_type") or "configuration"),
-                    "width": int(complete_plan["width"]),
-                    "height": int(complete_plan["height"]),
-                    "generation_seconds": float(complete_plan["generation_seconds"]),
-                    "timeline": complete_plan["timeline"],
-                }
-                sender(
-                    "minimax_h3_timeline_preset_applied",
-                    payload,
-                    getattr(PromptServer.instance, "client_id", None),
-                )
         # The sampler validates prompts only when this output is actually used.
         # Existing single-segment encoder/Omni workflows remain usable while editing.
         selected_plan = complete_plan
@@ -1764,131 +1614,6 @@ class MiniMaxH3TimelinePlanner(io.ComfyNode):
                 source_timeline_data, source_width, source_height, source_seconds,
                 int(config.get("activeIndex", 0)) + 1,
             )
-        return io.NodeOutput(
-            selected_plan, _create_prompt_media_bundle(selected_plan), complete_plan
-        )
-
-
-class MiniMaxH3OmniPromptBridge(io.ComfyNode):
-    """Run Prompt Rewriter Omni directly from the planner's ordered media bundle."""
-
-    @classmethod
-    def define_schema(cls):
-        tasks, models, quantizations = _omni_schema_choices()
-        default_task = "REF2AV" if "REF2AV" in tasks else tasks[0]
-        return io.Schema(
-            node_id="MiniMaxH3OmniPromptBridge",
-            display_name="MiniMax H3 Omni Media Prompt Bridge",
-            description=(
-                "Read the planner's ordered Omni media bundle and call the MiniMax-H3 Prompt Rewriter "
-                "Omni backend directly, without expanding or wiring individual media ports."
-            ),
-            category="MiniMax-H3",
-            inputs=[
-                PROMPT_REWRITER_OPTIONS.Input("options", optional=True),
-                PromptMediaBundle.Input("media_bundle"),
-                io.Combo.Input("task", options=tasks, default=default_task),
-                io.String.Input("prompt", multiline=True, default=""),
-                io.Combo.Input("model", options=models, default=models[0]),
-                io.Combo.Input("quantization", options=quantizations, default=quantizations[0]),
-                io.Boolean.Input("greedy", default=True),
-                io.Int.Input("seed", default=42, min=0, max=0xFFFFFFFF, control_after_generate=True),
-                io.Boolean.Input("keep_model_loaded", default=False),
-                io.Int.Input("max_frames", default=8, min=1, max=64, optional=True),
-                io.Boolean.Input("bypass", default=False, optional=True),
-            ],
-            outputs=[io.String.Output(display_name="rewritten_prompt")],
-            hidden=[io.Hidden.unique_id],
-        )
-
-    @classmethod
-    def execute(
-        cls,
-        media_bundle,
-        task,
-        prompt,
-        model,
-        quantization,
-        greedy,
-        seed,
-        keep_model_loaded,
-        options=None,
-        max_frames=8,
-        bypass=False,
-    ) -> io.NodeOutput:
-        bundle = _require_prompt_media_bundle(media_bundle)
-        if bypass:
-            return io.NodeOutput((prompt or "").strip())
-        if model == OMNI_MISSING_MODEL:
-            raise RuntimeError(
-                "Install https://github.com/pytraveler/MiniMax-H3-Prompt-Rewriter-ComfyUI first"
-            )
-
-        module = _load_omni_rewriter()
-        warning = _omni_compatibility_warning()
-        if warning:
-            log.warning(warning)
-            print(f"[MiniMaxH3TimelineDirector] {warning}", flush=True)
-        items = bundle["items"]
-        try:
-            max_references = int(module.MAX_REFERENCES)
-        except (AttributeError, TypeError, ValueError):
-            max_references = 12
-        if len(items) > max_references:
-            raise ValueError(
-                f"The Omni media bundle contains {len(items)} references, but Prompt Rewriter Omni "
-                f"supports at most {max_references}; remove unnecessary references from this segment."
-            )
-        supplied = {f"ref_{index}": item["value"] for index, item in enumerate(items)}
-        reference_layout = json.dumps({"order": list(supplied)}, ensure_ascii=False)
-        try:
-            references, switched_off = module.arrange(supplied, reference_layout)
-        except (AttributeError, TypeError, ValueError, KeyError) as exc:
-            raise _omni_interface_error("arrange", exc) from exc
-        if switched_off:
-            raise RuntimeError("The Omni media bundle contains an unexpectedly disabled reference.")
-
-        try:
-            actual_kinds = [reference.kind for reference in references]
-        except AttributeError as exc:
-            raise _omni_interface_error("reference.kind", exc) from exc
-        expected_kinds = [str(item.get("kind")) for item in items]
-        if actual_kinds != expected_kinds:
-            raise RuntimeError(
-                f"Omni media order validation failed: expected {expected_kinds}, got {actual_kinds}."
-            )
-        try:
-            settings = dict(module.DEFAULT_OPTIONS)
-        except (AttributeError, TypeError) as exc:
-            raise _omni_interface_error("DEFAULT_OPTIONS", exc) from exc
-        if options:
-            settings.update(options)
-        node_id = getattr(getattr(cls, "hidden", None), "unique_id", None)
-        try:
-            progress = module.NodeProgress(node_id)
-        except (AttributeError, TypeError) as exc:
-            raise _omni_interface_error("NodeProgress", exc) from exc
-        try:
-            rewritten = _call_omni_rewrite(
-                module,
-                model=model,
-                prompt=prompt,
-                task=task,
-                resolution=_closest_omni_resolution(bundle["width"], bundle["height"]),
-                duration=float(bundle["generation_seconds"]),
-                quantization=quantization,
-                greedy=bool(greedy),
-                seed=int(seed),
-                keep_loaded=bool(keep_model_loaded),
-                settings=settings,
-                progress=progress,
-                references=references,
-                max_frames=int(max_frames),
-            )
-        except (AttributeError, TypeError, ValueError, KeyError) as exc:
-            raise _omni_interface_error("rewrite_omni", exc) from exc
-        progress.finish("Prompt rewrite complete")
-        return io.NodeOutput(rewritten)
 
 
 class MiniMaxH3TimelineEncoder(io.ComfyNode):

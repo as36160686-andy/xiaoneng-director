@@ -1,9 +1,12 @@
 // Shared, frame-based timeline geometry; also exercised without a browser.
 export const FPS = 24;
 export const MAX_LENGTH = 3592;
-// Mixer-style seam guidance: a fixed H3-legal length applied only when a
+// Mixer-style seam guidance: an H3-legal frame window applied only when a
 // segment explicitly opts into 引用上段 (continuityFromPrev). Guidance is a
-// per-segment switch, never a geometric relation dragged into existence.
+// per-segment switch + per-segment frame count, never a geometric relation
+// dragged into existence. All five official windows are selectable; 1 is the
+// first-frame anchor, 5/22/39/56 are motion-context windows (all 5+17n).
+export const GUIDE_FRAME_CHOICES = [1, 5, 22, 39, 56];
 export const GUIDE_OVERLAP = 39;
 export function alignedLength(frames, minimum = 5) {
   const lower = 5 + 17 * Math.max(0, Math.ceil((minimum - 5) / 17));
@@ -25,6 +28,23 @@ export function wantsGuide(segment, index) {
 function hasGuideField(segment) {
   return !!segment && typeof segment === "object" && Object.prototype.hasOwnProperty.call(segment, "continuityFromPrev");
 }
+// Per-segment guide frame count. A segment may carry its own choice; packs and
+// older states without the field fall back to the global default (39).
+export function guideFramesFor(segment, fallback = GUIDE_OVERLAP) {
+  const raw = segment && typeof segment === "object" ? segment.guideFrames : null;
+  const value = Number(raw);
+  return GUIDE_FRAME_CHOICES.includes(value) ? value : fallback;
+}
+// Select all seams at once, or just one, without touching prompts/assets.
+export function setGuideFrames(windows, frames, target = "all", index = -1, on = true) {
+  const value = GUIDE_FRAME_CHOICES.includes(Number(frames)) ? Number(frames) : GUIDE_OVERLAP;
+  return windows.map((s, i) => {
+    if (!i) return {...s}; // first segment has no previous seam
+    const selected = target === "all" || i === Number(index);
+    if (!selected) return {...s};
+    return {...s, continuityFromPrev: !!on, guideFrames: value};
+  });
+}
 // Rebuild all windows from per-segment durations + explicit guide switches.
 // Segments with no guide field are legacy: keep their geometric overlap once,
 // and materialise the flag so later edits are switch-driven.
@@ -38,7 +58,8 @@ export function createWindows(previous, count, defaultFrames, guideOverlap = GUI
     let overlap, continuity;
     if (hasGuideField(old)) {
       continuity = wantsGuide(old, i);
-      overlap = continuity && cap > 0 ? nearestOverlap(guide, cap) : 0;
+      const wanted = guideFramesFor(old, guide);
+      overlap = continuity && cap > 0 ? nearestOverlap(wanted, cap) : 0;
     } else {
       const legacy = prev && Number.isInteger(old.startFrame) ? nearestOverlap(prev.endFrame - old.startFrame, Math.max(0, cap)) : 0;
       overlap = legacy;

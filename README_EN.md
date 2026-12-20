@@ -6,7 +6,7 @@ A ComfyUI custom node pack that concentrates reference videos, paired source aud
 
 - Current version: **0.9.0 (V9.0)**, released 2026-12-19. See [CHANGELOG.md](CHANGELOG.md) `[0.9.0]`.
 - Companion skill: [xiaoneng-duanju v1.6.59](https://github.com/as36160686-andy/xiaoneng-duanju) — turns a script into eight prompt sets plus a `.mmxpack.zip` director pack that imports into this director.
-- Upstream project: [Songssx/ComfyUI-MiniMaxH3-TimelineDirector](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector). This repository is a locally modified branch focused on selective-run semantics, A/V sync and observability.
+- Upstream / reference projects: [Songssx/ComfyUI-MiniMaxH3-TimelineDirector](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector) and [AIMixer/ComfyUI_MiniMaxH3_Director](https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director). This repository is a locally modified branch of the former, focused on selective-run semantics, A/V sync and observability; timeline segment management, by-slot material merge and drag-reorder semantics are based on the latter (AI Mixer).
 
 ---
 

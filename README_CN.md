@@ -260,6 +260,7 @@ Drift-Control AV 基于 GPL-3.0 项目
 
 ## 致谢与参考
 
+- 上游 / 参考项目：[Songssx/ComfyUI-MiniMaxH3-TimelineDirector](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector) 与 [AIMixer/ComfyUI_MiniMaxH3_Director](https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director)。本仓库是在前者基础上的本地改造分支，重点在选段运行语义、音画同步与可观测性；时间线分段管理、按槽素材合并与拖拽排序语义参考了后者（AI 搅拌手）。
 - 特别感谢 [facok/comfyui-SelfLift](https://github.com/facok/comfyui-SelfLift) 提供的 SelfLift 渐进分辨率二采技术。本插件在其思路和实现基础上针对 MiniMax H3 AV Latent、原生音频 mask/sigma、低清/高清长视频续接及接缝处理进行了深度适配，并将运行模块内置到插件中。
 - 感谢 [sfumato-ai/tela](https://github.com/sfumato-ai/tela) 提供的 MiniMax H3 高性能推理引擎；本插件通过 [tela_handoff.patch](tela_handoff.patch) 扩展了阶段边界交接与动态前缀遮罩接口，实现与 SelfLift 二采及 Drift-Control 分段续接的无缝融合。
 - MiniMax H3 学习型 Latent Upscaler 的结构兼容参考了 [LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler](https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler)。

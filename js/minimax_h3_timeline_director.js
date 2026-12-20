@@ -1,6 +1,6 @@
 import { app } from "/scripts/app.js";
 import { api } from "/scripts/api.js";
-import { createWindows, editWindow, resizeWindow, reorderDropRank, wantsGuide, alignedLength } from "./segment_windows.mjs";
+import { createWindows, editWindow, resizeWindow, reorderDropRank, wantsGuide, alignedLength, GUIDE_FRAME_CHOICES, GUIDE_OVERLAP, guideFramesFor, setGuideFrames } from "./segment_windows.mjs";
 
 const TIMELINE_NODE_NAMES = new Set(["MiniMaxH3TimelinePlanner", "MiniMaxH3TimelineDirector"]);
 const STYLE_ID = "m3td-style";
@@ -22,9 +22,8 @@ const TIMELINE_EN = {
   segmentTabs: "Segment windows and prompts", segmentPlanHint: "Connect Segment Plan directly to Finite Segment Sampler",
   runThisSegment: "Run this segment", selectAllSegments: "Select all", allSegmentsSelected: "All {count} segments selected", allSegmentsCleared: "All {count} segments cleared", noSegmentSelected: "Select at least one segment to run", segmentRunOn: "RUN", segmentRunOff: "SKIP",
   brandPlanner: "MiniMax H3 Material Planner", brandDirector: "MiniMax H3 Timeline Director (Compatibility)",
-  addVideo: "＋ Video", addImage: "＋ Image", addAudio: "＋ Audio", importPreset: "Import preset", splitAtPlayhead: "✂ Split at Playhead", ready: "Ready",
-  presetNotConnected: "Connect a Local Preset Loader to Import Preset first", presetLoaded: "Loaded preset: {name}", presetLoadFailed: "Preset load failed: {error}",
-  refreshPresets: "Refresh local presets",
+  addVideo: "＋ Video", addImage: "＋ Image", addAudio: "＋ Audio", splitAtPlayhead: "✂ Split at Playhead", ready: "Ready",
+  presetLoaded: "Loaded preset: {name}",
   clearCache: "Clear cache",
   clearCacheConfirm: "Found {count} segment cache files ({size}). Clear all of them? After clearing, run ALL segments once (select all) to rebuild caches — until then, unchecked segments have no cache to fill from.",
   clearCacheCancelled: "Cache cleanup cancelled", clearingCache: "Clearing segment caches…",
@@ -63,7 +62,7 @@ const TIMELINE_EN = {
   segmentImages: "Reference images (drop here)", segmentAudio: "Reference audio (drop here)", segmentUpdated: "Segment {index} materials updated", segmentOrderUpdated: "Segment {index} material order updated",
   deleteSegment: "Delete segment", deleteCurrentSegment: "✕ Delete selected segment", insertAtStart: "＋ Insert at start", insertAtEnd: "＋ Append at end", insertAfterSegment: "＋ Insert after",
   segmentBodyDrag: "GEN {index} · drag body to reorder · drag edges to resize", segmentOpsHelp: "Reorder by dragging a segment block on the timeline · ＋ insert · ✕ delete (prompt removed with segment)",
-  contJointHelp: "Segment {index}: 引用上段 (previous-segment guidance). Click to toggle; green=on, grey=off.", contGuideOn: "Segment {index}: previous-segment guidance on", contGuideOff: "Segment {index}: previous-segment guidance off", reorderDropHere: "Drop here",
+  contJointHelp: "Segment {index}: 引用上段 (previous-segment guidance). Click to pick a frame window; green=on, grey=off.", contGuideOn: "Segment {index}: guidance on ({frames} frames)", contGuideOff: "Segment {index}: previous-segment guidance off", guideFrames: "Guide frames", guideApplyAll: "Apply guide to all", guideDisableAll: "Disable all guides", guideOff: "Off", guideSetFor: "Segment {index}: {frames}", reorderDropHere: "Drop here",
   segmentDeleted: "Deleted segment {index}", segmentInserted: "Inserted a new segment at position {index}", segmentReordered: "Segment order updated", segmentDeleteLast: "Keep at least one segment", segmentLimit: "Up to 64 segments",
   normalVideoRefs: "Standard video references <Video 1..{count}>", noNormalVideoRefs: "No standard video references", independentPictures: "Independent images <Picture 1..{count}>", noIndependentPictures: "No independent images",
   nativeFixed: "native fixed {count} segment(s)", boundaryFixed: "boundary fixed {count} segment(s)", guideSummary: "{parts}/{frames} frames", gapGuide: "gap boundary Guide {count} frames", noFixedGuide: "No fixed Guide",
@@ -181,12 +180,17 @@ function installStyles() {
     .m3td-reorder-guide { position:absolute; top:26px; bottom:0; width:2px; z-index:12; pointer-events:none;
       background:#4fff8f; box-shadow:0 0 8px #4fff8fcc; }
     .m3td-reorder-guide::after { content:attr(data-label); }
-    /* Seam guidance switch: mixer-style ↔ chip on each joint. */
-    .m3td-cont-joint { position:absolute; top:26px; margin-left:-10px; width:20px; height:18px; z-index:13;
+    /* Seam guidance chip: shows the selected frame window (↔ when off). */
+    .m3td-cont-joint { position:absolute; top:26px; margin-left:-13px; min-width:26px; height:18px; z-index:13;
       border:1px solid #46536a; border-radius:4px; background:#1b2330ee; color:#8b98ab; cursor:pointer;
-      font-size:11px; line-height:16px; padding:0; pointer-events:auto; }
+      font-size:10px; line-height:16px; padding:0 3px; pointer-events:auto; }
     .m3td-cont-joint:hover { border-color:#7fd8c4; color:#dff8f4; }
     .m3td-cont-joint.on { border-color:#4fff8f; color:#7dffb2; background:#123b26ee; }
+    .m3td-guide-menu { position:absolute; z-index:60; display:flex; flex-direction:column; min-width:96px;
+      background:#1b2330; border:1px solid #46536a; border-radius:6px; padding:4px; box-shadow:0 6px 18px #0009; pointer-events:auto; }
+    .m3td-guide-menu button { background:transparent; color:#d7dfec; border:0; border-radius:4px; padding:5px 8px; text-align:left; font-size:11px; cursor:pointer; }
+    .m3td-guide-menu button:hover { background:#2b3b52; }
+    .m3td-guide-menu button.active { background:#123b26; color:#7dffb2; }
     /* 生成进度：当前正在生成的段 GEN N 亮起并闪烁，便于识别跑到哪段 */
     .m3td-selection.gen-running { border-color:#7dffb2 !important; z-index:10 !important;
       box-shadow:inset 0 0 30px #4fff8f55, 0 0 14px #4fff8f88; animation:m3td-gen-glow 1s ease-in-out infinite; }
@@ -669,7 +673,6 @@ class TimelineDirectorUI {
         <button class="m3td-btn" data-action="video">${esc(tr("addVideo"))}</button>
         <button class="m3td-btn" data-action="image">${esc(tr("addImage"))}</button>
         <button class="m3td-btn" data-action="audio">${esc(tr("addAudio"))}</button>
-        ${this.isPlanner?`<button class="m3td-btn" data-action="importPreset">${esc(tr("importPreset"))}</button>`:""}
         <button class="m3td-btn" data-action="packImport" title="${esc(tr("packImportHint"))}">${esc(tr("packImport"))}</button>
         <button class="m3td-btn" data-action="packExport" title="${esc(tr("packExportHint"))}">${esc(tr("packExport"))}</button>
         <button class="m3td-btn danger" data-action="clearCache">${esc(tr("clearCache"))}</button>
@@ -686,6 +689,9 @@ class TimelineDirectorUI {
         <button class="m3td-btn" data-action="fitGap">${esc(tr("matchNearestGap"))}</button>
         <label class="m3td-field">${esc(tr("materialSegments"))} <input data-field="segmentCount" type="number" min="1" max="64" step="1"></label>
         <button class="m3td-btn" data-action="applySegments">${esc(tr("updateSegments"))}</button>
+        <label class="m3td-field m3td-guide-field">${esc(tr("guideFrames"))} <select data-field="guideFrames">${GUIDE_FRAME_CHOICES.map(f=>`<option value="${f}" ${f===39?"selected":""}>${f}</option>`).join("")}</select></label>
+        <button class="m3td-btn" data-action="guideApplyAll">${esc(tr("guideApplyAll"))}</button>
+        <button class="m3td-btn" data-action="guideDisableAll">${esc(tr("guideDisableAll"))}</button>
         ${this.isPlanner?`<label class="m3td-field"><input data-field="secondPass" type="checkbox"> ${esc(tr("secondPass"))}</label>`:""}
         ${this.isPlanner?`<label class="m3td-field">${esc(tr("secondPassModel"))} <select class="m3td-upscaler-select" data-field="secondPassModel">${upscalerOptions}</select></label>`:""}
         ${this.isPlanner?`<label class="m3td-field">${esc(tr("secondPassHighSteps"))} <input data-field="secondPassHighSteps" type="number" min="1" step="1" style="width:4.5em"></label>`:""}
@@ -711,7 +717,7 @@ class TimelineDirectorUI {
         <section class="m3td-bin"><div class="m3td-bin-title"><span>${esc(tr("independentAudio",{count:0}))}</span><span>${esc(tr("dragSortAudio"))}</span></div><div class="m3td-bin-list" data-bin="audios"></div></section>
       </div>
       <div class="m3td-segments" hidden>
-        <div class="m3td-segment-head"><strong>${esc(tr("assignByPrompt"))}</strong><label class="m3td-field">${esc(tr("exportMode"))} <select class="m3td-export-mode-select" data-field="exportMode"><option value="all">${esc(tr("exportModeAll"))}</option><option value="segments">${esc(tr("exportModeSegments"))}</option></select></label><label class="m3td-segment-run m3td-select-all" ><input type="checkbox" data-action="selectAllSegments">${esc(tr("selectAllSegments"))}</label><span class="m3td-segment-note">${esc(tr("segmentNoteGlobal"))}</span></div>
+        <div class="m3td-segment-head"><strong>${esc(tr("assignByPrompt"))}</strong><label class="m3td-field">${esc(tr("exportMode"))} <select class="m3td-export-mode-select" data-field="exportMode"><option value="all">${esc(tr("exportModeAll"))}</option><option value="segments">${esc(tr("exportModeSegments"))}</option></select></label><label class="m3td-segment-run m3td-select-all" ><input type="checkbox" data-action="selectAllSegments">${esc(tr("selectAllSegments"))}</label></div>
         <div class="m3td-segment-list"></div>
       </div>
       <div class="m3td-foot"><strong>${esc(tr("promptLabels"))}</strong><span class="m3td-tags"></span></div>
@@ -741,8 +747,6 @@ class TimelineDirectorUI {
     this.root.querySelector('[data-action="video"]').onclick = () => this.root.querySelector('[data-upload="video"]').click();
     this.root.querySelector('[data-action="image"]').onclick = () => this.root.querySelector('[data-upload="image"]').click();
     this.root.querySelector('[data-action="audio"]').onclick = () => this.root.querySelector('[data-upload="audio"]').click();
-    const importPresetButton=this.root.querySelector('[data-action="importPreset"]');
-    if(importPresetButton)importPresetButton.onclick=()=>this.importConnectedPreset();
     const packImportButton=this.root.querySelector('[data-action="packImport"]');
     if(packImportButton)packImportButton.onclick=()=>this.root.querySelector('[data-upload="pack"]').click();
     const packExportButton=this.root.querySelector('[data-action="packExport"]');
@@ -754,6 +758,8 @@ class TimelineDirectorUI {
     this.root.querySelector('[data-action="fit"]').onclick = () => this.fitTimeline();
     this.root.querySelector('[data-action="fitGap"]').onclick = () => this.fitSelectionToNearestGap();
     this.root.querySelector('[data-action="applySegments"]').onclick = () => this.applySegmentCount();
+    this.root.querySelector('[data-action="guideApplyAll"]').onclick = () => this.applyGuideToAll();
+    this.root.querySelector('[data-action="guideDisableAll"]').onclick = () => this.applyGuideToAll(true);
     this.videoAudioToggle.onclick = event => {
       event.stopPropagation();
       this.state.videoAudioEnabled = !this.state.videoAudioEnabled;
@@ -1052,13 +1058,14 @@ class TimelineDirectorUI {
       // Body = reorder handle (mixer style); only the two edges resize duration.
       html += `<div class="m3td-selection ${segmented?"m3td-window":""} ${active?"active":""} ${genRunning?"gen-running":""}" ${segmented?`data-window="${sel.index}"`:""} data-role="selection" style="left:${sel.start*this.zoom}px;width:${Math.max(8,sel.duration*this.zoom)}px;${segmented?`border-color:hsl(${this._segHue(sel.index)} 75% 55%);z-index:${genRunning?10:(active?7:4)};`:""}"><b class="m3td-sel-move" ${segmented?"":"data-edge=\"move\""}>${segmented?esc(tr("segmentBodyDrag",{index:sel.index+1})):esc(tr("moveGenerationRegion"))}</b><i class="m3td-sel-handle left" data-edge="left" title="${esc(tr("adjustGenerationStart"))}"></i><i class="m3td-sel-handle right" data-edge="right" title="${esc(tr("adjustGenerationEnd"))}"></i></div>`;
     }
-    // Seam guidance switches (mixer-style ↔): one chip per joint, owned by the
-    // segment on its right. Clicking flips 引用上段 for that segment.
+    // Seam guidance chips (mixer-style): one per joint, owned by the segment on
+    // its right. Shows the selected frame window; clicking opens a per-segment
+    // menu with 关闭 / 1 / 5 / 22 / 39 / 56 so a single seam can be set directly.
     if(this.hasSegmentWindows()){
       const segs=this.state.segmentConfig.segments;
       for(let i=1;i<segs.length;i++){
-        const on=wantsGuide(segs[i],i), x=segs[i-1].endFrame/24*this.zoom;
-        html += `<button type="button" class="m3td-cont-joint ${on?"on":""}" data-cont-joint="${i}" style="left:${x}px" title="${esc(tr("contJointHelp",{index:i+1}))}" aria-label="${esc(tr("contJointHelp",{index:i+1}))}">↔</button>`;
+        const on=wantsGuide(segs[i],i), frames=guideFramesFor(segs[i]), x=segs[i-1].endFrame/24*this.zoom;
+        html += `<button type="button" class="m3td-cont-joint ${on?"on":""}" data-cont-joint="${i}" style="left:${x}px" title="${esc(tr("contJointHelp",{index:i+1}))}" aria-label="${esc(tr("contJointHelp",{index:i+1}))}">${on?frames:"↔"}</button>`;
       }
     }
     html += `<div class="m3td-snap-guide" style="left:${(this.snapGuide ?? 0)*this.zoom}px;${this.snapGuide == null ? "display:none" : ""}"></div>`;
@@ -1066,7 +1073,7 @@ class TimelineDirectorUI {
     this.stage.innerHTML = html;
     for(const chip of this.stage.querySelectorAll("[data-cont-joint]")){
       chip.addEventListener("pointerdown",e=>e.stopPropagation());
-      chip.onclick=e=>{e.stopPropagation();this.toggleSegmentGuide(num(chip.dataset.contJoint));};
+      chip.onclick=e=>{e.stopPropagation();this.openGuideMenu(num(chip.dataset.contJoint),chip);};
     }
     for (const el of this.stage.querySelectorAll(".m3td-clip")) {
       const clip = this.state.videoClips.find(c => c.id === el.dataset.id);
@@ -1643,18 +1650,61 @@ class TimelineDirectorUI {
     this.setStatus(tr("segmentInserted",{index:at+1}));
   }
 
-  // Flip 引用上段 for one seam. Geometry is rebuilt from the flag, so enabling
-  // guidance applies the fixed H3-legal overlap and disabling it makes the two
-  // segments touch — guidance is no longer tied to a hand-dragged overlap.
-  toggleSegmentGuide(index) {
+  // Per-seam frame-window menu (关闭 / 1 / 5 / 22 / 39 / 56). Geometry is
+  // rebuilt from the flag + frame count, so guidance never comes from a
+  // hand-dragged overlap.
+  openGuideMenu(index, chip) {
     if(!this.hasSegmentWindows())return;
     const segments=this.state.segmentConfig.segments;
     const idx=clamp(Math.floor(num(index,-1)),1,segments.length-1);
     if(idx<1)return;
-    const next=segments.slice();
-    next[idx]={...next[idx],continuityFromPrev:!wantsGuide(next[idx],idx)};
+    this.closeGuideMenu();
+    const current=wantsGuide(segments[idx],idx)?guideFramesFor(segments[idx]):0;
+    const menu=document.createElement("div");
+    menu.className="m3td-guide-menu";
+    menu.dataset.guideMenu="1";
+    const items=[{value:0,label:tr("guideOff")},...GUIDE_FRAME_CHOICES.map(f=>({value:f,label:String(f)}))];
+    menu.innerHTML=items.map(item=>`<button type="button" data-guide-value="${item.value}" class="${item.value===current?"active":""}">${esc(item.label)}</button>`).join("");
+    for(const btn of menu.querySelectorAll("[data-guide-value]")){
+      btn.addEventListener("pointerdown",e=>e.stopPropagation());
+      btn.onclick=e=>{
+        e.stopPropagation();
+        this.setSegmentGuide(idx,num(btn.dataset.guideValue,0));
+        this.closeGuideMenu();
+      };
+    }
+    const rect=chip.getBoundingClientRect(), host=this.root.getBoundingClientRect();
+    menu.style.left=`${Math.max(4,Math.min(rect.left-host.left,host.width-104))}px`;
+    menu.style.top=`${rect.bottom-host.top+4}px`;
+    this.root.appendChild(menu);
+    this.guideMenu=menu;
+    if(!this._closeGuideMenuOutside){
+      this._closeGuideMenuOutside=e=>{
+        if(this.guideMenu && !this.guideMenu.contains(e.target) && !e.target.closest?.("[data-cont-joint]"))this.closeGuideMenu();
+      };
+    }
+    setTimeout(()=>document.addEventListener("pointerdown",this._closeGuideMenuOutside),0);
+  }
+  closeGuideMenu(){
+    if(this._closeGuideMenuOutside){document.removeEventListener("pointerdown",this._closeGuideMenuOutside);}
+    if(this.guideMenu){this.guideMenu.remove();this.guideMenu=null;}
+  }
+  setSegmentGuide(index, frames) {
+    if(!this.hasSegmentWindows())return;
+    const segments=this.state.segmentConfig.segments;
+    const idx=clamp(Math.floor(num(index,-1)),1,segments.length-1);
+    if(idx<1)return;
+    const next=setGuideFrames(segments,frames||GUIDE_OVERLAP,"one",idx,frames>0);
     this._reflowSegments(next,this.activeSegment||0);
-    this.setStatus(tr(next[idx].continuityFromPrev?"contGuideOn":"contGuideOff",{index:idx+1}));
+    this.setStatus(frames>0?tr("contGuideOn",{index:idx+1,frames}):tr("contGuideOff",{index:idx+1}));
+  }
+  applyGuideToAll(disable=false) {
+    if(!this.hasSegmentWindows())return;
+    const frames=disable?0:num(this.root.querySelector('[data-field="guideFrames"]')?.value,39);
+    const segments=this.state.segmentConfig.segments;
+    const next=disable?setGuideFrames(segments,GUIDE_OVERLAP,"all",-1,false):setGuideFrames(segments,frames||GUIDE_OVERLAP,"all",-1,true);
+    this._reflowSegments(next,this.activeSegment||0);
+    this.setStatus(disable?tr("guideDisableAll"):tr("guideSetFor",{index:tr("guideApplyAll"),frames}));
   }
 
   reorderSegment(from,to) {
@@ -1725,7 +1775,7 @@ class TimelineDirectorUI {
         this.setStatus(tr(selectAll.checked?"allSegmentsSelected":"allSegmentsCleared",{count}));
       };
     }
-    const tabs=timelineMode?`<div class="m3td-segment-tabs"><button type="button" class="m3td-segment-insert" data-insert-segment="start" title="${esc(tr("insertAtStart"))}">${esc(tr("insertAtStart"))}</button>${this.state.segmentConfig.segments.map((s,i)=>`<span class="m3td-segment-tab" style="border-color:hsl(${this._segHue(i)} 75% 55%);${i===(this.activeSegment||0)?"background:#34505b":""}"><label class="m3td-segment-run" ><input type="checkbox" data-segment-run="${i}" ${s.run!==false?"checked":""}><span class="m3td-segment-run-badge">${esc(tr(s.run!==false?"segmentRunOn":"segmentRunOff"))}</span></label><button type="button" class="m3td-btn m3td-segment-tab-btn" data-select-segment="${i}">${esc(tr("segmentTitle",{index:i+1}))}</button><button type="button" class="m3td-segment-op" data-insert-after="${i}" title="${esc(tr("insertAfterSegment"))}">＋</button><button type="button" class="m3td-segment-op m3td-segment-op-del" data-delete-segment="${i}" title="${esc(tr("deleteSegment"))}">✕</button></span>`).join("")}<button type="button" class="m3td-segment-insert" data-insert-segment="end" title="${esc(tr("insertAtEnd"))}">${esc(tr("insertAtEnd"))}</button></div><p>${esc(tr("segmentTimelineHelp"))}<br>${esc(tr("segmentOpsHelp"))}<br>${esc(tr("segmentPlanHint"))}</p>`:"";
+    const tabs=timelineMode?`<div class="m3td-segment-tabs">${this.state.segmentConfig.segments.map((s,i)=>`<span class="m3td-segment-tab" style="border-color:hsl(${this._segHue(i)} 75% 55%);${i===(this.activeSegment||0)?"background:#34505b":""}"><label class="m3td-segment-run" ><input type="checkbox" data-segment-run="${i}" ${s.run!==false?"checked":""}><span class="m3td-segment-run-badge">${esc(tr(s.run!==false?"segmentRunOn":"segmentRunOff"))}</span></label><button type="button" class="m3td-btn m3td-segment-tab-btn" data-select-segment="${i}">${esc(tr("segmentTitle",{index:i+1}))}</button></span>`).join("")}</div>`:"";
     list.innerHTML=tabs+this.state.segmentConfig.segments.map((segment,index)=>{
       if(timelineMode&&index!==(this.activeSegment||0))return "";
       const overlap=index?this.state.segmentConfig.segments[index-1].endFrame-segment.startFrame:0;
@@ -1735,27 +1785,13 @@ class TimelineDirectorUI {
       <div class="m3td-segment-bins">
         <div class="m3td-segment-bin" data-segment-drop="images" data-segment-index="${index}"><label class="m3td-segment-bin-label">${esc(tr("segmentImages"))}</label><div class="m3td-segment-bin-list">${segment.images.map((id,i)=>this.segmentAssetHTML("images",id,i,index)).join("")}</div></div>
         <div class="m3td-segment-bin" data-segment-drop="audios" data-segment-index="${index}"><label class="m3td-segment-bin-label">${esc(tr("segmentAudio"))}</label><div class="m3td-segment-bin-list">${segment.audios.map((id,i)=>this.segmentAssetHTML("audios",id,i,index)).join("")}</div></div>
-      </div>${timelineMode?`<label class="m3td-prompt-label">${esc(tr("segmentPrompt"))}<textarea class="m3td-segment-prompt" data-segment-prompt="${index}" placeholder="${esc(tr("segmentPrompt"))}">${esc(segment.prompt||"")}</textarea></label>${index&&!wantsGuide(segment,index)?`<p>${esc(tr("segmentBoundary"))}</p>`:""}`:""}</section>`;
+      </div>${timelineMode?`<label class="m3td-prompt-label">${esc(tr("segmentPrompt"))}<textarea class="m3td-segment-prompt" data-segment-prompt="${index}" placeholder="${esc(tr("segmentPrompt"))}">${esc(segment.prompt||"")}</textarea></label>`:""}</section>`;
     }).join("");
     for(const button of list.querySelectorAll("[data-select-segment]"))button.onclick=()=>{
       this.activeSegment=num(button.dataset.selectSegment);this.selectWindowGeometry();this.sync();this.render();
     };
-    // Delete a segment (prompt and asset assignments go with it).
-    for(const button of list.querySelectorAll("[data-delete-segment]")){
-      button.addEventListener("pointerdown",e=>e.stopPropagation());
-      button.onclick=e=>{e.stopPropagation();this.deleteSegment(num(button.dataset.deleteSegment));};
-    }
-    // Insert after a specific segment, or at the very start/end.
-    for(const button of list.querySelectorAll("[data-insert-after]")){
-      button.addEventListener("pointerdown",e=>e.stopPropagation());
-      button.onclick=e=>{e.stopPropagation();this.insertSegment(num(button.dataset.insertAfter));};
-    }
-    for(const button of list.querySelectorAll("[data-insert-segment]")){
-      button.addEventListener("pointerdown",e=>e.stopPropagation());
-      button.onclick=e=>{e.stopPropagation();this.insertSegment(button.dataset.insertSegment);};
-    }
-    // Segment tabs are selection / prompt / insert / delete only. Reordering is
-    // done by dragging the segment block on the timeline (mixer style).
+    // Segment tabs are selection / prompt only. Insert, delete and reorder are
+    // all performed on the timeline blocks (mixer style), not in this panel.
     for(const input of list.querySelectorAll("[data-segment-prompt]")){
       input.oninput=()=>{
         this.state.segmentConfig.segments[num(input.dataset.segmentPrompt)].prompt=input.value;
@@ -1922,36 +1958,6 @@ class TimelineDirectorUI {
     this.previewGen.style.display = "none";
     if (this.previewPlay) this.previewPlay.style.display = "";
     if (wasActive) this.schedulePreviewUpdate(true);
-  }
-
-  connectedPresetName() {
-    const input=this.node.inputs?.find(item=>item.name==="import_preset");
-    if(input?.link==null)return "";
-    const links=this.node.graph?.links;
-    const link=links?.get?.(input.link) ?? links?.[input.link];
-    const originId=link?.origin_id ?? link?.originId;
-    const origin=this.node.graph?.getNodeById?.(originId);
-    if(origin?.type!=="MiniMaxH3PresetLoader")return "";
-    return String(origin.widgets?.find(widget=>widget.name==="preset_name")?.value||"");
-  }
-
-  async importConnectedPreset() {
-    const presetName=this.connectedPresetName();
-    if(!presetName||presetName==="(no presets found)"){
-      this.setStatus(tr("presetNotConnected"));
-      return;
-    }
-    try{
-      const response=await api.fetchApi("/minimax_h3_timeline/presets/load",{
-        method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({preset_name:presetName}),
-      });
-      const payload=await response.json();
-      if(!response.ok)throw new Error(payload?.error||`HTTP ${response.status}`);
-      this.applyPresetPayload(payload);
-    }catch(error){
-      console.error("[MiniMaxH3TimelineDirector] Preset import failed",error);
-      this.setStatus(tr("presetLoadFailed",{error:error.message}));
-    }
   }
 
   applyPresetPayload(payload) {
@@ -2245,32 +2251,6 @@ app.registerExtension({
       selfLiftUpscalerModels=Array.isArray(values)
         ? values.filter(name=>name!=="none")
         : [];
-      return;
-    }
-    if(nodeData.name==="MiniMaxH3PresetLoader"){
-      await ensureTimelineLocale();
-      const originalCreated=nodeType.prototype.onNodeCreated;
-      nodeType.prototype.onNodeCreated=function(){
-        const result=originalCreated?.apply(this,arguments);
-        const label=tr("refreshPresets");
-        const button=this.addWidget?.("button",label,null,async()=>{
-          try{
-            const response=await api.fetchApi("/minimax_h3_timeline/presets/list");
-            const payload=await response.json();
-            if(!response.ok)throw new Error(payload?.error||`HTTP ${response.status}`);
-            const combo=this.widgets?.find(widget=>widget.name==="preset_name");
-            if(!combo)return;
-            const names=Array.isArray(payload.presets)&&payload.presets.length?payload.presets:["(no presets found)"];
-            combo.options ||= {};
-            combo.options.values=names;
-            if(!names.includes(combo.value))combo.value=names[0];
-            combo.callback?.(combo.value);
-            this.setDirtyCanvas?.(true,true);
-          }catch(error){console.error("[MiniMaxH3TimelineDirector] Preset refresh failed",error);}
-        });
-        if(button)button.serialize=false;
-        return result;
-      };
       return;
     }
     if(nodeData.name==="MiniMaxH3FiniteSegmentSampler"){

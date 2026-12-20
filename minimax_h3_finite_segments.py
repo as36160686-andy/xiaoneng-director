@@ -159,12 +159,19 @@ def _as_segment_continuity_flag(segment: dict, index: int) -> bool:
     """引用上段 is per-segment and switch-driven, never inferred from geometry.
 
     The first segment has no previous segment to reference. A missing flag keeps
-    the legacy behaviour: an H3-aligned geometric overlap means guidance is on.
+    the legacy behaviour (on). A segment may also carry ``guideFrames``: a value
+    of 0 explicitly means the seam is off even if the boolean flag is absent.
     """
     if not index:
         return False
     value = segment.get("continuityFromPrev")
     if value is None:
+        frames = segment.get("guideFrames")
+        if frames is not None:
+            try:
+                return int(frames) > 0
+            except (TypeError, ValueError):
+                return True
         return True
     if isinstance(value, str):
         return value.strip().lower() not in ("0", "false", "off", "no")

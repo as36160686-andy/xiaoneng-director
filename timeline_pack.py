@@ -355,9 +355,19 @@ def _map_director_pack(extracted: Path, pack_id: str) -> dict:
         source_segments = []
     output = source.get("output") if isinstance(source.get("output"), dict) else {}
 
-    # Inter-segment guide overlap. AIMixer packs carry this in
-    # ``output.continuityOverlapFrames``; default to 39 frames (H3-legal 5+17n).
-    # A pack that declares its own value wins, snapped to a legal window.
+    # Inter-segment guidance follows the AIMixer director-pack contract:
+    #   master = output.continuityEnabled (default off when absent)
+    #   frames = output.continuityOverlapFrames (snapped to a legal window)
+    #   per-seam = segment.continuityFromPrev (default true for legacy packs)
+    # Guidance applies only when master AND the segment flag are both on. The
+    # applied frame window is stored per segment as ``guideFrames`` so a single
+    # imported seam can later be re-set independently in the director UI.
+    def _pack_flag(value):
+        if isinstance(value, str):
+            return value.strip().lower() not in ("0", "false", "off", "no", "")
+        return bool(value)
+
+    master_on = _pack_flag(output.get("continuityEnabled", output.get("continuity_enabled")))
     requested_overlap = (
         output.get("continuityOverlapFrames")
         if output.get("continuityOverlapFrames") is not None
@@ -379,20 +389,21 @@ def _map_director_pack(extracted: Path, pack_id: str) -> dict:
             length = max(1, int(length))
         except (TypeError, ValueError):
             length = frames_per_segment
-        # 逐段引导判定：优先读导演包的 continuityFromPrev 字段。
-        # 若导演包显式声明了该字段（True/False），以其为准；
-        # 若未声明，回退到统一应用 requested_overlap（向后兼容旧包）。
-        seg_has_guide_field = "continuityFromPrev" in seg
-        seg_wants_guide = bool(seg.get("continuityFromPrev", False)) if seg_has_guide_field else True
+        # 段级引导：主开关 + 段级 continuityFromPrev 同时为真才开；首段无上游。
+        # 缺失 continuityFromPrev 的旧包按 true 处理（搅拌手兼容语义）。
+        raw_flag = seg.get("continuityFromPrev", seg.get("continuity_from_prev"))
+        if raw_flag is None:
+            seg_wants_guide = True
+        elif isinstance(raw_flag, str):
+            seg_wants_guide = _pack_flag(raw_flag)
+        else:
+            seg_wants_guide = bool(raw_flag)
+        guide_on = index > 0 and master_on and seg_wants_guide
         # Only seams after the first segment can carry a guide overlap, and the
         # overlap must remain strictly smaller than both adjoining segments.
         cap = min(length, previous_length) - 1 if index and previous_length else 0
-        if seg_has_guide_field:
-            # 导演包显式声明：按字段值决定是否应用引导
-            overlap = _legit_guide_frames(requested_overlap, cap) if (seg_wants_guide and cap > 0) else 0
-        else:
-            # 旧包无此字段：回退到统一应用（向后兼容）
-            overlap = _legit_guide_frames(requested_overlap, cap) if cap > 0 else 0
+        legal_frames = _legit_guide_frames(requested_overlap, cap) if cap > 0 else 0
+        overlap = legal_frames if guide_on else 0
         start = cursor - overlap if overlap > 0 else cursor
         end = start + length
         cursor = end
@@ -424,6 +435,10 @@ def _map_director_pack(extracted: Path, pack_id: str) -> dict:
             "audios": audio_ids[:3],
             "prompt": str(seg.get("prompt") or ""),
             "run": True,
+            # Persist the guide decision explicitly so the director UI shows
+            # the imported seam state instead of falling back to "legacy all on".
+            "continuityFromPrev": guide_on,
+            "guideFrames": legal_frames if legal_frames > 0 else DEFAULT_GUIDE_OVERLAP,
         })
 
     if not mapped_segments:

@@ -4,7 +4,7 @@
 
 - 当前版本：**0.9.1（V9.0）**，发布日期 2026-12-20，变更见 [CHANGELOG.md](CHANGELOG.md) `[0.9.1]`。
 - 配套 skill：[xiaoneng-duanju v1.6.59](https://github.com/as36160686-andy/xiaoneng-duanju) — 从剧本产出八提示词与 `.mmxpack.zip` 导演包，导入本导演台即可生成。
-- 上游项目：[Songssx/ComfyUI-MiniMaxH3-TimelineDirector](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector)。本仓库是在其基础上的本地改造分支，重点在选段运行语义、音画同步与可观测性。
+- 上游 / 参考项目：[Songssx/ComfyUI-MiniMaxH3-TimelineDirector](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector)、[AIMixer/ComfyUI_MiniMaxH3_Director](https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director)。本仓库是在前者基础上的本地改造分支，重点在选段运行语义、音画同步与可观测性；时间线分段管理、按槽素材合并与拖拽排序语义参考了后者（AI 搅拌手）。
 
 [简体中文](README_CN.md) · [English](README_EN.md)
 

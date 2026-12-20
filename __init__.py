@@ -3,7 +3,6 @@
 from .minimax_h3_timeline_director import (
     MiniMaxH3TimelineDirector,
     MiniMaxH3TimelineEncoder,
-    MiniMaxH3OmniPromptBridge,
     MiniMaxH3TimelinePlanner,
 )
 from .minimax_h3_finite_segments import (
@@ -34,7 +33,6 @@ from .minimax_h3_finite_segments import (
 )
 from .selflift_runtime import SelfLiftH3Sampler
 from .tela_handoff import MiniMaxH3LoraLoader, install_builtin_lora_tracker
-from .preset_nodes import MiniMaxH3PresetExporter, MiniMaxH3PresetLoader
 
 install_builtin_lora_tracker()
 from .segment_video_sampler import (
@@ -51,7 +49,6 @@ NODE_CLASS_MAPPINGS = {
     "MiniMaxH3TimelineDirector": MiniMaxH3TimelineDirector,
     "MiniMaxH3TimelinePlanner": MiniMaxH3TimelinePlanner,
     "MiniMaxH3TimelineEncoder": MiniMaxH3TimelineEncoder,
-    "MiniMaxH3OmniPromptBridge": MiniMaxH3OmniPromptBridge,
     "MiniMaxH3FiniteSegmentSampler": MiniMaxH3FiniteSegmentSampler,
     "MiniMaxH3FiniteLoopInitialize": MiniMaxH3FiniteLoopInitialize,
     "MiniMaxH3FiniteLoopSegment": MiniMaxH3FiniteLoopSegment,
@@ -78,8 +75,6 @@ NODE_CLASS_MAPPINGS = {
     "MiniMaxH3InternalSampler": MiniMaxH3InternalSampler,
     "MiniMaxH3LoraLoader": MiniMaxH3LoraLoader,
     "MiniMaxH3TimelineSelfLiftSampler": SelfLiftH3Sampler,
-    "MiniMaxH3PresetLoader": MiniMaxH3PresetLoader,
-    "MiniMaxH3PresetExporter": MiniMaxH3PresetExporter,
     "MiniMaxH3FiniteSegmentVideoSampler": MiniMaxH3FiniteSegmentVideoSampler,
     "MiniMaxH3SegmentVideoInitialize": MiniMaxH3SegmentVideoInitialize,
     "MiniMaxH3SegmentVideoArchive": MiniMaxH3SegmentVideoArchive,
@@ -90,7 +85,6 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "MiniMaxH3TimelineDirector": "Xiaoneng Director",
     "MiniMaxH3TimelinePlanner": "MiniMax H3 Material Planner",
     "MiniMaxH3TimelineEncoder": "MiniMax H3 Plan Encoder",
-    "MiniMaxH3OmniPromptBridge": "MiniMax H3 Omni Media Prompt Bridge",
     "MiniMaxH3FiniteSegmentSampler": "MiniMax H3 Finite Segment Sampler",
     "MiniMaxH3FiniteLoopInitialize": "MiniMax H3 Initialize Segment Loop",
     "MiniMaxH3FiniteLoopSegment": "MiniMax H3 Select Loop Segment",
@@ -117,8 +111,6 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "MiniMaxH3InternalSampler": "MiniMax H3 Internal Sampler",
     "MiniMaxH3LoraLoader": "MiniMax H3 Load LoRA",
     "MiniMaxH3TimelineSelfLiftSampler": "MiniMax H3 Two-Stage Sampler",
-    "MiniMaxH3PresetLoader": "MiniMax H3 Local Preset Loader",
-    "MiniMaxH3PresetExporter": "MiniMax H3 Preset Export",
     "MiniMaxH3FiniteSegmentVideoSampler": "MiniMax H3 有限分段采样(低内存版本)",
     "MiniMaxH3SegmentVideoInitialize": "MiniMax H3 Initialize Temporary Segment Video",
     "MiniMaxH3SegmentVideoArchive": "MiniMax H3 Archive Temporary Segment Video",

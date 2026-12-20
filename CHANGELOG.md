@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This project is released under GPL-3.0.
 
+## [0.9.2] - 2026-12-20
+
+### Added
+
+- **单段段间引导帧档位（1/5/22/39/56）+ 全选/单段设置**: The seam guidance switch is upgraded from a fixed 39-frame overlap to five selectable H3-legal windows (1 = first-frame anchor, 5/22/39/56 = motion context), matching AIMixer's `CONTEXT_FRAME_CHOICES`. Each seam chip now displays its frame count and opens a per-segment menu (Off / 1 / 5 / 22 / 39 / 56) via `openGuideMenu()` / `setSegmentGuide()`; the settings bar gained a frame dropdown plus 「全选应用引导」/「关闭全部引导」 buttons via `applyGuideToAll()`. `segment_windows.mjs` adds `GUIDE_FRAME_CHOICES`, `guideFramesFor()` (per-segment `guideFrames`, fallback 39) and `setGuideFrames()` (batch or single seam without touching prompts/assets); `createWindows()` now derives each seam's overlap from its own `guideFrames`. Backend `_as_segment_continuity_flag()` also reads `guideFrames` (0 = explicit off). EN/ZH locales + inline dictionary updated (194-key parity). Verified: 18 geometry assertions, syntax checks, i18n parity — all pass.
+
+### Fixed
+
+- **导入导演包后段间引导方式与插件不匹配（根因修复）**: `timeline_pack.py::_map_director_pack()` previously applied the guide overlap to geometry but **dropped the per-segment `continuityFromPrev` flag** when writing `mapped_segments`, so every imported seam fell back to the legacy "all on" path in the frontend and backend. The import now follows the full AIMixer director-pack contract: `output.continuityEnabled` master switch (default off), `output.continuityOverlapFrames` frame window, `segments[i].continuityFromPrev` per-seam switch (missing = true for legacy packs), and persists both `continuityFromPrev` and `guideFrames` into each imported segment. Verified end-to-end with a synthetic pack: segment 1 off (no overlap), segment 2 on with 39 frames (`start=85=124-39`), segment 3 off — all correct. The `xiaoneng-duanju` skill's `director_pack.py` was taught the same contract (five guide options, master switch, per-segment flags, `guideFrames`), `segment-continuation.md` documents the 4-field import contract, and `validate.py` language updated.
+
+### Changed
+
+- **下方段落区只保留选择与提示词**: Removed the ✕ delete, ＋ insert-after, ＋ 开头插入 / ＋ 结尾追加 buttons and the explanatory note text (segment timeline help / ops help / plan hint / global note / boundary note) from the lower segment panel. Insert, delete and reorder are now exclusively performed on the timeline blocks (mixer style) plus the top toolbar's split/delete buttons. EN/ZH locales cleaned accordingly.
+
+- **删除导入预设接口与 Omni 素材包接口及其相关节点**: Removed the planner's `import_preset` input and `Omni Media Bundle` output (Segment Plan slot_index 2→1, workflow links updated), the `MiniMaxH3PresetLoader` / `MiniMaxH3PresetExporter` / `MiniMaxH3OmniPromptBridge` nodes and their `preset_nodes.py` implementation, the preset API routes (`/minimax_h3_timeline/presets/{list,load}`), all dead Omni helper functions/constants, the frontend preset button/methods/node hook and all related i18n keys in both locales and `nodeDefs.json`. Both the in-use workflow (`3.导演台V9.0.json`) and bundled example were updated; V1 snapshots archived as `*_V1_20261220_230318.json` before editing. Static checks confirm zero production-code references remain.
+
 ## [0.9.1] - 2026-12-20
 
 ### Changed
