@@ -395,7 +395,7 @@ def _debug_dump(vae, latents):
 
 def progressive_sample(model, positive, negative, vae, latent_image, sampler, sigmas, seed, cfg,
                        transition_step, lowres_scale, rho, w_min, w_max, latent_upsample, latent_lifter=None,
-                       highres_tiling=False, model_hires=None):
+                       highres_tiling=False, model_hires=None, live_preview=None):
     _validate_schedule(sigmas, transition_step)
     if sigmas.numel() < 2:
         return latent_image
@@ -565,6 +565,9 @@ def progressive_sample(model, positive, negative, vae, latent_image, sampler, si
 
     def callback_low(step, x0, x, total):
         nonlocal low_evaluations
+        # Allow the user's "interrupt/queue stop" to take effect during sampling
+        # (the low-resolution prefix is the first N steps and can be lengthy).
+        comfy.model_management.throw_exception_if_processing_interrupted()
         step = low_evaluations
         low_evaluations += 1
         if low_evaluations > transition_step:
@@ -586,6 +589,22 @@ def progressive_sample(model, positive, negative, vae, latent_image, sampler, si
             preview_x0 = torch.nn.functional.interpolate(
                 x0.float(), size=(H, W), mode="bilinear", align_corners=False
             ).to(x0.dtype)
+        # Live low-res preview: the first `transition_step` steps are exactly the
+        # low-resolution prefix, so operators now see frames while it is sampled
+        # instead of waiting for the whole segment to finish.
+        if live_preview is not None and video:
+            try:
+                from .. import live_preview as _lp
+                _lp.push_step_preview(
+                    preview_x0,
+                    segment=int(live_preview.get("segment", 0)),
+                    segment_total=int(live_preview.get("segment_total", 0)),
+                    step=step,
+                    total_steps=int(total_steps),
+                    preview_every=int(live_preview.get("preview_every", 1)),
+                )
+            except Exception:
+                pass
         result = callback(step, preview_x0, preview_x0, total_steps)
         del preview_x0
         low_timer.mark(f"step {step + 1}/{transition_step}" + (" (includes setup)" if step == 0 else ""))
@@ -733,6 +752,11 @@ def progressive_sample(model, positive, negative, vae, latent_image, sampler, si
 
         low_timer.finish()
         log_memory("low_resolution end", model.load_device)
+        # Check for an interrupt between the low-resolution pass and the
+        # resolution transition.  The transition (latent upscale + VAE) is pure
+        # torch work that bypasses comfy.ops, so without this the "stop" button
+        # appears unresponsive while entering the second pass.
+        comfy.model_management.throw_exception_if_processing_interrupted()
         transition_timer = _StageTimer("transition", model.load_device, (H, W), resolution_scale)
         sigma_k = sigmas[transition_step - 1]
         sigma_next = sigmas[transition_step]
@@ -835,6 +859,9 @@ def progressive_sample(model, positive, negative, vae, latent_image, sampler, si
         transition_timer.mark("renoise")
         transition_timer.finish()
         log_memory("transition end / high_resolution start", model.load_device)
+        # Last chance to honour "stop" right before the high-resolution (second)
+        # pass begins; the transition work above is not covered by comfy.ops.
+        comfy.model_management.throw_exception_if_processing_interrupted()
 
         high_timer = _StageTimer("high_resolution", model.load_device, (H, W), resolution_scale)
         high_drift_state = high_model.model_options.get(_DRIFT_CONTROL_KEY)
@@ -949,6 +976,8 @@ def progressive_sample(model, positive, negative, vae, latent_image, sampler, si
 
             def callback_high(step, x0, x, total):
                 nonlocal high_evaluations
+                # Allow interruption during the high-resolution (second) pass too.
+                comfy.model_management.throw_exception_if_processing_interrupted()
                 step = high_evaluations
                 high_evaluations += 1
                 if high_evaluations > total_steps - transition_step:
@@ -1027,6 +1056,9 @@ class SelfLiftH3Sampler:
         }, "optional": {
             "model_hires": ("MODEL", {"tooltip": "Optional: model used for the high-resolution stage instead of `model` (e.g. a different checkpoint or LoRA stack). Must share the same architecture and latent format. The low-resolution prefix always runs on `model`."}),
             "highres_tiling": ("BOOLEAN", {"default": False, "label_on": "高分辨率分块：开启", "label_off": "高分辨率分块：关闭", "tooltip": "Experimental: select 1–8 spatial tiles from available memory at high-resolution preparation. Audio input and references remain complete; only the first tile's audio prediction is retained. Quality and speed may change."}),
+            "live_preview_segment": ("INT", {"default": 0, "min": 0, "max": 4095, "tooltip": "Internal: segment number for the live low-res preview pushed to the timeline monitor (0 disables)."}),
+            "live_preview_total": ("INT", {"default": 0, "min": 0, "max": 4095, "tooltip": "Internal: total segment count for the live preview."}),
+            "live_preview_every": ("INT", {"default": 2, "min": 1, "max": 1000, "tooltip": "Internal: push one preview every N low-resolution steps (2 = half the preview cost, visually almost identical). Set 0 via the segment sampler's live-preview switch to disable."}),
         }}
 
     RETURN_TYPES = ("LATENT",)
@@ -1034,7 +1066,8 @@ class SelfLiftH3Sampler:
     CATEGORY = "selflift"
 
     def sample(self, model, positive, negative, vae, latent_image, sampler, sigmas, seed, cfg,
-               transition_step, lowres_scale, rho, w_min, w_max, upscaler_model, model_hires=None, highres_tiling=False):
+               transition_step, lowres_scale, rho, w_min, w_max, upscaler_model, model_hires=None,
+               highres_tiling=False, live_preview_segment=0, live_preview_total=0, live_preview_every=2):
         if rho == 0.0 and upscaler_model == "none":
             raise ValueError(
                 "SelfLift H3: rho=0 with upscaler_model=none disables both SelfLift-zero correction "
@@ -1047,9 +1080,17 @@ class SelfLiftH3Sampler:
             lifter = lambda z, hw, temporal_split=None: h3_upscaler.learned_latent_lift(
                 z, hw, upscaler_model, temporal_split=temporal_split
             )
+        live_preview = None
+        if int(live_preview_segment) > 0:
+            live_preview = {
+                "segment": int(live_preview_segment),
+                "segment_total": int(live_preview_total),
+                "preview_every": int(live_preview_every),
+            }
         return (progressive_sample(model, positive, negative, vae, latent_image, sampler, sigmas, seed, cfg,
                                    transition_step, lowres_scale, rho, w_min, w_max, "nearest",
-                                   latent_lifter=lifter, highres_tiling=highres_tiling, model_hires=model_hires),)
+                                   latent_lifter=lifter, highres_tiling=highres_tiling, model_hires=model_hires,
+                                   live_preview=live_preview),)
 
 
 class SelfLiftImageSampler:

@@ -2,7 +2,7 @@
 
 一个 ComfyUI 自定义节点包：把参考视频、配对原声、固定 Guide、独立图片 / 音频集中到一条可编辑时间线上，驱动 MiniMax H3 生成从单镜到任意长度的分段视频，并支持**选段运行 + 缓存拼接**、音画同步、逐段进度与低清预览。
 
-- 当前版本：**0.9.0（V9.0）**，发布日期 2026-12-19，变更见 [CHANGELOG.md](CHANGELOG.md) `[0.9.0]`。
+- 当前版本：**0.9.1（V9.0）**，发布日期 2026-12-20，变更见 [CHANGELOG.md](CHANGELOG.md) `[0.9.1]`。
 - 配套 skill：[xiaoneng-duanju v1.6.59](https://github.com/as36160686-andy/xiaoneng-duanju) — 从剧本产出八提示词与 `.mmxpack.zip` 导演包，导入本导演台即可生成。
 - 上游项目：[Songssx/ComfyUI-MiniMaxH3-TimelineDirector](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector)。本仓库是在其基础上的本地改造分支，重点在选段运行语义、音画同步与可观测性。
 
@@ -43,7 +43,9 @@
 ### 3. 逐段进度与低清生成预览
 
 - 新增 `MiniMaxH3SegmentProgress`（执行链内透传节点）：采样前 / 缓存填充后上报，控制台打印 `[H3生成进度] 正在生成第 N/M 段`，并通过 WebSocket `minimax_h3_timeline_progress` 广播。时间线上当前生成段的 `GEN N` 徽章亮起闪烁，进度条推进，整轮结束自动熄灭。
-- 新增 `MiniMaxH3SegmentPreviewPush`：每段 VAEDecode 之后抽 ≤16 帧、缩到 ≤480px，编码为循环 animated WebP 广播 `minimax_h3_timeline_preview`，复用「低清视频监看」面板逐段显示刚生成的画面，整轮结束切回源视频预览。预览失败不影响成片。
+- 新增 `MiniMaxH3SegmentPreviewPush`：每段 VAEDecode 之后抽 ≤16 帧、缩到 ≤768px，编码为循环 animated WebP（质量 92）广播 `minimax_h3_timeline_preview`，复用「低清视频监看」面板逐段显示刚生成的画面，整轮结束切回源视频预览。预览失败不影响成片。
+- **采样中实时监看**：两阶段采样的低分辨率阶段（本工作流为前 6 步）会从当前 `x0` 解码画面推到「低清视频监看」，不必等整段解码完成。清晰度优先级：把官方 `taeh3.safetensors`（madebyollin 时序 TAEHV，约 22.7MB，SHA256 `4fd022bf…863d4c13`）放到 `models/vae_approx/` 即可走真正的 TAE 解码、画面清晰；无该模型时自动回退到 Latent2RGB 色块预览（仅示意）。二采节点通过 `live_preview_segment/_total/_every` 三个可选输入接线，`live_preview_segment=0` 时不推送。
+- **预览开关与开销控制**：两个分段采样器节点（`MiniMax H3 Finite Segment Sampler` / 低内存版）末尾新增 **低清实时预览**（默认开）与 **预览间隔(步)**（默认 2）两个输入。关闭开关后采样器完全跳过 TAE 解码 + WebP 编码 + 推送，开销归零；默认每 2 步推一张（前 6 步共 3 张），视觉几乎无感但预览开销减半。需要逐帧监看时把间隔设为 1，追求最快生成速度时直接关掉开关。
 
 > 实现要点：本插件是构图式 `GraphBuilder` + `enable_expand`，进度与预览必须串在**执行期的节点链**里；在构图函数里上报只会在点队列瞬间一次性打完。
 
@@ -97,7 +99,7 @@ git clone https://github.com/as36160686-andy/ComfyUI-MiniMaxH3-TimelineDirector.
 - Tela 加速需要运行时库：Windows x64 预编译包与 Linux 源码构建说明见上游 [Releases](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/releases) 与 [tela](https://github.com/sfumato-ai/tela)；大二进制不入库，放到 `tela_runtime/director/tela.dll` 后重启。用 `TELA_VRAM_BUDGET` 限制显存，`TIMELINE_DIRECTOR_DISABLE_TELA=1` 强制原生采样做对比。
 - 源码 UI 为英文，简体中文通过 ComfyUI 官方本地化系统提供，切换语言后需重启或刷新前端。
 
-**要求**：支持原生 MiniMax H3 节点的新版 ComfyUI（用 Guide 时还需 `MiniMaxH3AddGuide`）；MiniMax H3 Ref2VA 模型 + CLIP + 视频 VAE + 音频 VAE；Python 3.10+；用于低清预览代理的 `imageio-ffmpeg`。无额外 pip 依赖（PyAV / Pillow / NumPy / PyTorch / torchaudio / aiohttp / imageio-ffmpeg 由兼容的 ComfyUI 提供）。
+**要求**：支持原生 MiniMax H3 节点的新版 ComfyUI（用 Guide 时还需 `MiniMaxH3AddGuide`）；MiniMax H3 Ref2VA 模型 + CLIP + 视频 VAE + 音频 VAE；Python 3.10+；用于低清预览代理的 `imageio-ffmpeg`。无额外 pip 依赖（PyAV / Pillow / NumPy / PyTorch / torchaudio / aiohttp / imageio-ffmpeg 由兼容的 ComfyUI 提供）；清晰的高清实时监看需可选放置 `models/vae_approx/taeh3.safetensors`（约 22.7MB，缺失时自动降级为 Latent2RGB 色块预览）。
 
 ---
 

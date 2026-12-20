@@ -1659,8 +1659,10 @@ class TimelineDirectorUI {
     this.renderTimeline();
   }
 
-  // 后端段画面预览事件：把刚生成的段低清动图放进「低清视频监看」面板。
-  // 生成预览期间暂停源视频预览并隐藏播放按钮，结束后由 clearGenPreview 恢复。
+  // 后端段画面预览事件：把低清动图放进「低清视频监看」面板。
+  // detail.live=true 表示采样过程中（含低分辨率前 6 步）的实时预览；
+  // detail.live=false 是本段采样+解码完成后的最终预览。
+  // 预览期间暂停源视频预览并隐藏播放按钮，结束后由 clearGenPreview 恢复。
   showGenPreview(detail) {
     if (!this.previewGen) return;
     const b64 = String(detail?.image_b64 || "");
@@ -1669,13 +1671,20 @@ class TimelineDirectorUI {
     const total = Math.max(0, num(detail?.segment_total));
     const mime = String(detail?.mime || "image/webp");
     const src = b64.startsWith("data:") ? b64 : `data:${mime};base64,${b64}`;
+    const live = detail?.live === true;
+    // 同一张图（相同 base64）重复推送时不要重设 src，避免动画每步从头播放闪烁。
+    const unchanged = this.previewGen.dataset.srcKey === b64 && this.previewGen.style.display === "block";
     this.genPreviewActive = true;
     this.previewVideo?.pause();
     this.previewVideo.style.display = "none";
     this.previewEmpty.style.display = "none";
     if (this.previewPlay) this.previewPlay.style.display = "none";
     this.previewGen.dataset.seg = String(seg);
-    this.previewGen.src = src;
+    this.previewGen.dataset.live = live ? "1" : "0";
+    if (!unchanged) {
+      this.previewGen.dataset.srcKey = b64;
+      this.previewGen.src = src;
+    }
     this.previewGen.style.display = "block";
     this.previewName.textContent = "";
     this.previewTime.textContent = "";
@@ -1686,6 +1695,8 @@ class TimelineDirectorUI {
     const wasActive = this.genPreviewActive;
     this.genPreviewActive = false;
     if (this.previewGen.dataset.seg) delete this.previewGen.dataset.seg;
+    if (this.previewGen.dataset.live) delete this.previewGen.dataset.live;
+    if (this.previewGen.dataset.srcKey) delete this.previewGen.dataset.srcKey;
     this.previewGen.removeAttribute("src");
     this.previewGen.style.display = "none";
     if (this.previewPlay) this.previewPlay.style.display = "";

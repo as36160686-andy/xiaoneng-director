@@ -298,6 +298,8 @@ class MiniMaxH3FiniteSegmentVideoSampler(io.ComfyNode):
                 io.Int.Input("seed", default=0, min=0, max=0xFFFFFFFFFFFFFFFF, control_after_generate=True),
                 io.Boolean.Input("continue_audio_latent", default=True),
                 io.Combo.Input("ref_image_size", options=["match", "max"], default="match"),
+                io.Boolean.Input("live_preview", display_name="低清实时预览", default=True),
+                io.Int.Input("live_preview_every", display_name="预览间隔(步)", default=2, min=1, max=1000),
             ],
             outputs=[
                 io.Latent.Output(display_name="Last Sampled Latent"),
@@ -308,7 +310,7 @@ class MiniMaxH3FiniteSegmentVideoSampler(io.ComfyNode):
         )
 
     @classmethod
-    def execute(cls, model, clip, vae, audio_vae, finite_plan, sampler, sigmas, seed, continue_audio_latent, ref_image_size="match"):
+    def execute(cls, model, clip, vae, audio_vae, finite_plan, sampler, sigmas, seed, continue_audio_latent, ref_image_size="match", live_preview=True, live_preview_every=2):
         finite = _require_finite_plan(finite_plan)
         graph = GraphBuilder()
         initialized = graph.node(
@@ -346,11 +348,16 @@ class MiniMaxH3FiniteSegmentVideoSampler(io.ComfyNode):
                     continue_audio_latent=bool(continue_audio_latent),
                 )
                 if lift is not None:
+                    # 低清实时预览开关：关闭时传 segment=0，完全跳过 TAEHV/WebP 开销。
+                    preview_segment = number if bool(live_preview) else 0
                     sampled = graph.node(
                         "MiniMaxH3TimelineSelfLiftSampler", id=f"video_sample_{number}",
                         model=prepared.out(2), positive=prepared.out(0), negative=prepared.out(0),
                         vae=vae, latent_image=prepared.out(1), sampler=sampler, sigmas=sigmas,
                         seed=int(seed), cfg=1.0, **lift,
+                        live_preview_segment=preview_segment,
+                        live_preview_total=int(finite["segment_count"]),
+                        live_preview_every=max(1, int(live_preview_every)),
                     )
                 elif can_use_tela_single_stage(model, sampler, sigmas):
                     sampled = graph.node(
