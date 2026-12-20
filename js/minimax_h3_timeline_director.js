@@ -30,6 +30,8 @@ const TIMELINE_EN = {
   clearCacheCancelled: "Cache cleanup cancelled", clearingCache: "Clearing segment caches…",
   cacheCleared: "Cleared {count} cache files ({size}) — run all segments once to rebuild caches", clearCachePartial: " ({count} files could not be removed)",
   clearCacheStatsFailed: "Cannot inspect cache: HTTP {status}", clearCacheFailed: "Cache cleanup failed: {error}",
+  packImportClearCacheConfirm: "Director pack imported. {count} segment cache files ({size}) from the previous timeline were found. Clear them now? Old caches may not match the new timeline and can cause segments to be skipped or reused incorrectly.",
+  packImportCacheCleared: "Director pack imported; cleared {count} old cache files.",
   selectionStart: "Selection start", referenceDuration: "Reference duration", zoom: "Zoom", fitAll: "Fit all", matchNearestGap: "Match nearest gap",
   materialSegments: "Material segments", updateSegments: "Update segments", secondPass: "Two-stage sampling", secondPassModel: "Upscaler", secondPassHighSteps: "High-res steps", secondPassModelMissing: "No latent upscaler found", secondPassOn: "Two-stage sampling enabled for every segment", secondPassOff: "Two-stage sampling disabled", secondPassModelChanged: "Two-stage upscaler: {model}", secondPassHighStepsChanged: "High-res sampling steps: {steps}", exportMode: "Export mode", exportModeAll: "Export all", exportModeSegments: "Export by segment", exportModeAllOn: "Export mode: Export all (unchecked segments filled from cache)", exportModeSegmentsOn: "Export mode: Export by segment (only checked segments, no cache fill)", timelineHelp: "Drag clips/playhead · Edge snapping · Selection duration = generation duration",
   referenceVideo: "Reference video", videoAudio: "Video audio", off: "Off", on: "On", noClipSelected: "No clip selected",
@@ -1811,14 +1813,31 @@ class TimelineDirectorUI {
       this.applyPresetPayload(packPayload);
       const missingCount=Array.isArray(payload.missing)?payload.missing.length:0;
       this.setStatus(tr("packImported",{format:payload.format||"pack",missing:missingCount}));
+      // 导入新导演包后，旧的分段缓存往往与新时间线不匹配，可能让未勾选段
+      // 无缓存可填充或被错误复用。询问是否清理（复用清理按钮的同一套逻辑）。
+      try{
+        const cleared=await this.clearSegmentCache({
+          confirmMessage:tr("packImportClearCacheConfirm"),
+          silentCancel:true,
+          quiet:true,
+        });
+        if(cleared&&cleared.deleted>0){
+          this.setStatus(tr("packImportCacheCleared",{count:cleared.deleted}),1);
+        }
+      }catch(cacheError){
+        console.warn("[MiniMaxH3TimelineDirector] post-import cache cleanup skipped",cacheError);
+      }
     }catch(error){
       console.error("[MiniMaxH3TimelineDirector] Pack import failed",error);
       this.setStatus(tr("packImportFailed",{error:error.message}));
     }finally{this.uploading=false;setTimeout(()=>{this.progress.style.width="0";},800);}
   }
 
-  async clearSegmentCache() {
-    if(this.clearingCache)return;
+  async clearSegmentCache(options={}) {
+    // options.confirmMessage: 自定义确认文案（导入导演包后复用本函数时给出语境提示）
+    // options.silentCancel:   取消时是否不弹"已取消"状态（导入流程静默取消）
+    // options.quiet:          成功后是否不改动状态栏（由调用方自行汇报）
+    if(this.clearingCache)return false;
     this.clearingCache=true;
     try{
       const statsResponse=await api.fetchApi("/minimax_h3_timeline/cache/stats",{
@@ -1829,10 +1848,17 @@ class TimelineDirectorUI {
         throw new Error(stats.error||tr("clearCacheStatsFailed",{status:statsResponse.status}));
       }
       const size=formatBytes(stats.bytes);
-      if(!window.confirm(tr("clearCacheConfirm",{count:stats.count,size}))){
-        this.setStatus(tr("clearCacheCancelled"));return;
+      if(!Number(stats.count||0)){
+        // 没有缓存文件，无需打扰用户；导入后调用时也不算失败。
+        if(!options.quiet&&!options.confirmMessage)this.setStatus(tr("cacheCleared",{count:0,size}));
+        return {deleted:0,freed:0,noCache:true};
       }
-      this.setStatus(tr("clearingCache"),0.25);
+      const message=options.confirmMessage||tr("clearCacheConfirm",{count:stats.count,size});
+      if(!window.confirm(message)){
+        if(!options.silentCancel&&!options.quiet)this.setStatus(tr("clearCacheCancelled"));
+        return false;
+      }
+      if(!options.quiet)this.setStatus(tr("clearingCache"),0.25);
       const response=await api.fetchApi("/minimax_h3_timeline/cache/clear",{
         method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({scope:"all"}),
       });
@@ -1842,10 +1868,12 @@ class TimelineDirectorUI {
       }
       const note=Array.isArray(result.errors)&&result.errors.length
         ?tr("clearCachePartial",{count:result.errors.length}):"";
-      this.setStatus(tr("cacheCleared",{count:result.deleted,size:formatBytes(result.freed)})+note,1);
+      if(!options.quiet)this.setStatus(tr("cacheCleared",{count:result.deleted,size:formatBytes(result.freed)})+note,1);
+      return {...result,note};
     }catch(error){
       console.error("[MiniMaxH3TimelineDirector] Cache clear failed",error);
       this.setStatus(tr("clearCacheFailed",{error:error.message}),0);
+      return false;
     }finally{this.clearingCache=false;setTimeout(()=>{this.progress.style.width="0";},800);}
   }
 
