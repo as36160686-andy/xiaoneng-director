@@ -22,7 +22,7 @@ const TIMELINE_EN = {
   segmentTabs: "Segment windows and prompts", segmentPlanHint: "Connect Segment Plan directly to Finite Segment Sampler",
   runThisSegment: "Run this segment", selectAllSegments: "Select all", allSegmentsSelected: "All {count} segments selected", allSegmentsCleared: "All {count} segments cleared", noSegmentSelected: "Select at least one segment to run", segmentRunOn: "RUN", segmentRunOff: "SKIP",
   brandPlanner: "MiniMax H3 Material Planner", brandDirector: "MiniMax H3 Timeline Director (Compatibility)",
-  addVideo: "＋ Video", addImage: "＋ Image", addAudio: "＋ Audio", importPreset: "Import preset", splitAtPlayhead: "✂ Split at Playhead", deleteClip: "Delete Clip", ready: "Ready",
+  addVideo: "＋ Video", addImage: "＋ Image", addAudio: "＋ Audio", importPreset: "Import preset", splitAtPlayhead: "✂ Split at Playhead", ready: "Ready",
   presetNotConnected: "Connect a Local Preset Loader to Import Preset first", presetLoaded: "Loaded preset: {name}", presetLoadFailed: "Preset load failed: {error}",
   refreshPresets: "Refresh local presets",
   clearCache: "Clear cache",
@@ -30,7 +30,7 @@ const TIMELINE_EN = {
   clearCacheCancelled: "Cache cleanup cancelled", clearingCache: "Clearing segment caches…",
   cacheCleared: "Cleared {count} cache files ({size}) — run all segments once to rebuild caches", clearCachePartial: " ({count} files could not be removed)",
   clearCacheStatsFailed: "Cannot inspect cache: HTTP {status}", clearCacheFailed: "Cache cleanup failed: {error}",
-  packImportClearCacheConfirm: "Director pack imported. {count} segment cache files ({size}) from the previous timeline were found. Clear them now? Old caches may not match the new timeline and can cause segments to be skipped or reused incorrectly.",
+  packImportClearCacheConfirm: "Director pack imported. {count} segment cache file(s) ({size}) detected. Clear them now? Stale caches may not match the new timeline and could cause skipped or incorrectly reused segments.",
   packImportCacheCleared: "Director pack imported; cleared {count} old cache files.",
   selectionStart: "Selection start", referenceDuration: "Reference duration", zoom: "Zoom", fitAll: "Fit all", matchNearestGap: "Match nearest gap",
   materialSegments: "Material segments", updateSegments: "Update segments", secondPass: "Two-stage sampling", secondPassModel: "Upscaler", secondPassHighSteps: "High-res steps", secondPassModelMissing: "No latent upscaler found", secondPassOn: "Two-stage sampling enabled for every segment", secondPassOff: "Two-stage sampling disabled", secondPassModelChanged: "Two-stage upscaler: {model}", secondPassHighStepsChanged: "High-res sampling steps: {steps}", exportMode: "Export mode", exportModeAll: "Export all", exportModeSegments: "Export by segment", exportModeAllOn: "Export mode: Export all (unchecked segments filled from cache)", exportModeSegmentsOn: "Export mode: Export by segment (only checked segments, no cache fill)", timelineHelp: "Drag clips/playhead · Edge snapping · Selection duration = generation duration",
@@ -643,7 +643,6 @@ class TimelineDirectorUI {
         <button class="m3td-btn" data-action="packExport" title="${esc(tr("packExportHint"))}">${esc(tr("packExport"))}</button>
         <button class="m3td-btn danger" data-action="clearCache">${esc(tr("clearCache"))}</button>
         <button class="m3td-btn" data-action="split">${esc(tr("splitAtPlayhead"))}</button>
-        <button class="m3td-btn danger" data-action="delete">${esc(tr("deleteClip"))}</button>
         <span class="m3td-spacer"></span><span class="m3td-status">${esc(tr("ready"))}</span>
         <span class="m3td-progress"><i></i></span>
       </div>
@@ -719,7 +718,6 @@ class TimelineDirectorUI {
     const clearCacheButton=this.root.querySelector('[data-action="clearCache"]');
     if(clearCacheButton)clearCacheButton.onclick=()=>this.clearSegmentCache();
     this.root.querySelector('[data-action="split"]').onclick = () => this.splitSelected();
-    this.root.querySelector('[data-action="delete"]').onclick = () => this.deleteSelected();
     this.root.querySelector('[data-action="fit"]').onclick = () => this.fitTimeline();
     this.root.querySelector('[data-action="fitGap"]').onclick = () => this.fitSelectionToNearestGap();
     this.root.querySelector('[data-action="applySegments"]').onclick = () => this.applySegmentCount();
@@ -1611,10 +1609,6 @@ class TimelineDirectorUI {
     clip.duration=cut; this.state.videoClips.splice(index+1,0,right); this.selectedId=right.id; this.sync();this.render();
   }
 
-  deleteSelected() {
-    if(!this.selectedId)return; this.state.videoClips=this.state.videoClips.filter(c=>c.id!==this.selectedId);this.selectedId=null;this.sync();this.render();
-  }
-
   fitTimeline() {
     const duration=this.timelineDuration(), available=Math.max(300,this.viewport.clientWidth-10);this.zoom=clamp(available/duration,24,180);this.render();
   }
@@ -1848,9 +1842,10 @@ class TimelineDirectorUI {
         throw new Error(stats.error||tr("clearCacheStatsFailed",{status:statsResponse.status}));
       }
       const size=formatBytes(stats.bytes);
-      if(!Number(stats.count||0)){
-        // 没有缓存文件，无需打扰用户；导入后调用时也不算失败。
-        if(!options.quiet&&!options.confirmMessage)this.setStatus(tr("cacheCleared",{count:0,size}));
+      if(!Number(stats.count||0)&&!options.confirmMessage){
+        // 工具栏按钮：没有缓存文件则无需打扰。导入导演包传了 confirmMessage，
+        // 即使当前无缓存也要弹出确认，保证「每次导入都询问是否清理」。
+        if(!options.quiet)this.setStatus(tr("cacheCleared",{count:0,size}));
         return {deleted:0,freed:0,noCache:true};
       }
       const message=options.confirmMessage||tr("clearCacheConfirm",{count:stats.count,size});
