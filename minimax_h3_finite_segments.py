@@ -950,6 +950,16 @@ class MiniMaxH3SegmentProgress(io.ComfyNode):
             "phase_label": phase_label,
             "segment_label": str(segment_label),
         }
+        # finish 时附带 stage=done，让前端的「生成阶段进度」面板标记全部完成。
+        if phase == "finish":
+            try:
+                from . import live_preview as _lp
+                payload["stage"] = _lp.STAGE_DONE
+                payload["stage_label"] = _lp._STAGE_LABELS[_lp.STAGE_DONE]
+                payload["step"] = 0
+                payload["step_total"] = 0
+            except Exception:
+                pass
         try:
             from server import PromptServer
             srv = PromptServer.instance
@@ -1003,6 +1013,13 @@ class MiniMaxH3SegmentPreviewPush(io.ComfyNode):
         del any_input  # execution-order dependency only
         seg = int(segment)
         total = max(1, int(segment_total))
+        # 本节点紧跟 VAEDecode 执行：到此即代表本段已完成 VAE 解码。
+        # 广播阶段文字进度（best-effort，失败绝不影响成片）。
+        try:
+            from . import live_preview as _lp
+            _lp.push_stage(segment=seg, segment_total=total, stage=_lp.STAGE_VAE_DECODE)
+        except Exception:
+            pass
         if images is None or getattr(images, "shape", None) is None:
             return io.NodeOutput(images)
         try:
@@ -2611,6 +2628,7 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                         live_preview_segment=preview_segment,
                         live_preview_total=int(finite["segment_count"]),
                         live_preview_every=max(1, int(live_preview_every)),
+                        stage_segment=number, stage_total=int(finite["segment_count"]),
                     )
                 elif can_use_tela_single_stage(model, sampler, sigmas):
                     sampled = graph.node(

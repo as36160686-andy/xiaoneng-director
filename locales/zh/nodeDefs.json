@@ -1,12 +1,8 @@
 {
   "MiniMaxH3TimelinePlanner": {
-    "display_name": "MiniMax H3 素材规划台",
-    "description": "在时间线上编排参考视频、图片和音频，并输出可复用的素材规划。",
+    "display_name": "MiniMax H3 导演台",
+    "description": "在时间线上编排参考视频、图片和音频，输出一个供有限分段采样器使用的分段规划。",
     "inputs": {
-      "prompt_index": {
-        "name": "提示词序号",
-        "tooltip": "可选的从 1 开始的分段序号，用于选择该段分配的图片和音频。"
-      },
       "width": {
         "name": "宽度"
       },
@@ -23,9 +19,6 @@
     },
     "outputs": {
       "0": {
-        "name": "素材规划"
-      },
-      "1": {
         "name": "分段规划"
       }
     }

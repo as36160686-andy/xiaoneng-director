@@ -349,3 +349,58 @@ def push_step_preview(
     except Exception as exc:
         log.debug("Live preview skipped: %s", exc)
         return False
+
+
+# Generation stage labels shown in the director's "生成阶段进度" panel. The
+# payload rides on the existing ``minimax_h3_timeline_progress`` channel with an
+# extra ``stage`` field, so no new WebSocket event is required. Every stage
+# broadcast is best-effort: a failure here must never fail the sampling run.
+STAGE_MODEL_LOAD = "model_load"
+STAGE_LOW_SAMPLE = "low_sample"
+STAGE_HIGH_SAMPLE = "high_sample"
+STAGE_VAE_DECODE = "vae_decode"
+STAGE_DONE = "done"
+
+_STAGE_LABELS = {
+    STAGE_MODEL_LOAD: "模型加载",
+    STAGE_LOW_SAMPLE: "低清采样",
+    STAGE_HIGH_SAMPLE: "高清采样",
+    STAGE_VAE_DECODE: "VAE 解码",
+    STAGE_DONE: "生成完成",
+}
+
+
+def push_stage(
+    *,
+    segment: int,
+    segment_total: int,
+    stage: str,
+    step: int = 0,
+    step_total: int = 0,
+) -> bool:
+    """Broadcast one generation-stage update to the timeline UI.
+
+    ``stage`` is one of the STAGE_* constants. ``step``/``step_total`` describe
+    progress within a sampling stage (0/0 for non-step stages such as model
+    load or VAE decode). Never raises: stage reporting is purely cosmetic.
+    """
+    try:
+        payload = {
+            "segment": int(segment),
+            "segment_total": int(segment_total),
+            "phase": "stage",
+            "stage": str(stage),
+            "stage_label": _STAGE_LABELS.get(str(stage), str(stage)),
+            "step": max(0, int(step)),
+            "step_total": max(0, int(step_total)),
+        }
+        from server import PromptServer
+        srv = PromptServer.instance
+        if srv is not None:
+            srv.send_sync(
+                "minimax_h3_timeline_progress", payload, getattr(srv, "client_id", None)
+            )
+            return True
+    except Exception as exc:
+        log.debug("Stage progress broadcast skipped: %s", exc)
+    return False

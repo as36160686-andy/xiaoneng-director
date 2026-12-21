@@ -466,8 +466,19 @@ def _debug_dump(vae, latents):
 
 def progressive_sample(model, positive, negative, vae, latent_image, sampler, sigmas, seed, cfg,
                        transition_step, lowres_scale, rho, w_min, w_max, latent_upsample, latent_lifter=None,
-                       highres_tiling=False, model_hires=None, live_preview=None):
+                       highres_tiling=False, model_hires=None, live_preview=None,
+                       stage_segment=0, stage_total=0):
     _validate_schedule(sigmas, transition_step)
+    # 生成阶段广播（AIMixer同款文字进度）：独立于低清预览开关，关闭预览也能
+    # 看到「模型加载 / 低清N步 / 高清N步 / VAE解码」的阶段进度。全部 best-effort。
+    stage_info = (int(stage_segment), max(0, int(stage_total))) if int(stage_segment) > 0 else None
+    if stage_info is not None:
+        try:
+            from .. import live_preview as _lp
+            _lp.push_stage(segment=stage_info[0], segment_total=stage_info[1],
+                           stage=_lp.STAGE_MODEL_LOAD)
+        except Exception:
+            pass
     if sigmas.numel() < 2:
         return latent_image
     if not 0.25 <= lowres_scale <= 1.0:
@@ -674,6 +685,15 @@ def progressive_sample(model, positive, negative, vae, latent_image, sampler, si
                     total_steps=int(total_steps),
                     preview_every=int(live_preview.get("preview_every", 1)),
                 )
+            except Exception:
+                pass
+        # 低清采样阶段逐步广播（1-based），独立于画面预览开关。
+        if stage_info is not None:
+            try:
+                from .. import live_preview as _lp
+                _lp.push_stage(segment=stage_info[0], segment_total=stage_info[1],
+                               stage=_lp.STAGE_LOW_SAMPLE,
+                               step=step + 1, step_total=int(transition_step))
             except Exception:
                 pass
         result = callback(step, preview_x0, preview_x0, total_steps)
@@ -1053,6 +1073,15 @@ def progressive_sample(model, positive, negative, vae, latent_image, sampler, si
                 high_evaluations += 1
                 if high_evaluations > total_steps - transition_step:
                     raise RuntimeError("SelfLift: too many high-resolution callbacks for the Euler schedule")
+                # 高清采样阶段逐步广播（1-based），独立于画面预览开关。
+                if stage_info is not None:
+                    try:
+                        from .. import live_preview as _lp
+                        _lp.push_stage(segment=stage_info[0], segment_total=stage_info[1],
+                                       stage=_lp.STAGE_HIGH_SAMPLE,
+                                       step=high_evaluations, step_total=int(total_steps - transition_step))
+                    except Exception:
+                        pass
                 result = callback(step + transition_step, x0, x, total_steps)
                 high_timer.mark(f"step {step + 1}/{total_steps - transition_step}" + (" (includes setup)" if step == 0 else ""))
                 return result
@@ -1140,6 +1169,8 @@ class SelfLiftH3Sampler:
             "live_preview_segment": ("INT", {"default": 0, "min": 0, "max": 4095, "tooltip": "Internal: segment number for the live low-res preview pushed to the timeline monitor (0 disables)."}),
             "live_preview_total": ("INT", {"default": 0, "min": 0, "max": 4095, "tooltip": "Internal: total segment count for the live preview."}),
             "live_preview_every": ("INT", {"default": 2, "min": 1, "max": 1000, "tooltip": "Internal: push one preview every N low-resolution steps (2 = half the preview cost, visually almost identical). Set 0 via the segment sampler's live-preview switch to disable."}),
+            "stage_segment": ("INT", {"default": 0, "min": 0, "max": 4095, "tooltip": "Internal: segment number for the generation-stage text progress (model load / sampling / VAE decode). Independent of the low-res preview switch."}),
+            "stage_total": ("INT", {"default": 0, "min": 0, "max": 4095, "tooltip": "Internal: total segment count for the generation-stage text progress."}),
         }}
 
     RETURN_TYPES = ("LATENT",)
@@ -1148,7 +1179,8 @@ class SelfLiftH3Sampler:
 
     def sample(self, model, positive, negative, vae, latent_image, sampler, sigmas, seed, cfg,
                transition_step, lowres_scale, rho, w_min, w_max, upscaler_model, model_hires=None,
-               highres_tiling=False, live_preview_segment=0, live_preview_total=0, live_preview_every=2):
+               highres_tiling=False, live_preview_segment=0, live_preview_total=0, live_preview_every=2,
+               stage_segment=0, stage_total=0):
         if rho == 0.0 and upscaler_model == "none":
             raise ValueError(
                 "SelfLift H3: rho=0 with upscaler_model=none disables both SelfLift-zero correction "
@@ -1171,7 +1203,8 @@ class SelfLiftH3Sampler:
         return (progressive_sample(model, positive, negative, vae, latent_image, sampler, sigmas, seed, cfg,
                                    transition_step, lowres_scale, rho, w_min, w_max, "nearest",
                                    latent_lifter=lifter, highres_tiling=highres_tiling, model_hires=model_hires,
-                                   live_preview=live_preview),)
+                                   live_preview=live_preview,
+                                   stage_segment=stage_segment, stage_total=stage_total),)
 
 
 class SelfLiftImageSampler:

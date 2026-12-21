@@ -4,6 +4,68 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This project is released under GPL-3.0.
 
+## [0.9.9] - 2026-12-21
+
+### Removed
+
+- **预览面板精简**: 去掉低清视频监看区的「当前没有可预览的视频」提示文字和「▶ 播放预览」按钮。文件名行（`preview-name`）仅在有片段时显示片段名，无片段时为空且不占空间（`:empty` 隐藏）；播放按钮的点击/播放/暂停/结束事件绑定一并清理。语言包词条保留未删（供兼容节点与回退使用），不影响界面。
+
+## [0.9.8] - 2026-12-21
+
+### Changed
+
+- **生成阶段进度面板左对齐**: 面板宽度由 `width:100%`（撑满右侧列、右缘离文字远）改为按内容宽度（`width:auto; max-width:100%`），面板头部标题与「第 N/M 段」改为靠左相邻排列（`justify-content:flex-start`），使进度面板与左侧的标题/时间/文件名文字在同一左边界对齐。纯布局调整，功能与阶段广播逻辑不变。
+
+## [0.9.7] - 2026-12-21
+
+### Added
+
+- **低清视频监看 · 生成阶段进度面板**: 在监看面板右侧空白区新增「生成阶段进度」列表，依次显示 ① 模型加载 ② 低清采样（N/6 步）③ 高清采样（N/2 步）④ VAE 解码。当前阶段圆点闪烁高亮，已完成阶段打勾，空闲时显示「等待生成」；片头显示「第 N/M 段」，全部结束显示「生成完成」。占用原有空白区，不影响低清画面/播放预览。
+- **后端阶段广播（AIMixer 同款文字进度）**: 新增 `live_preview.push_stage()`，复用 `minimax_h3_timeline_progress` 事件并附加 `stage`/`step`/`step_total` 字段，不新增 WebSocket 通道。广播点：`progressive_sample` 入口 → `model_load`（模型加载）、`callback_low` 每步 → `low_sample`、`callback_high` 每步 → `high_sample`、`MiniMaxH3SegmentPreviewPush`（紧跟 VAEDecode）→ `vae_decode`、`progress_finish` → `done`。采样器新增内部可选输入 `stage_segment`/`stage_total`，与低清预览开关解耦（关闭预览也显示阶段）。所有广播 best-effort，WebSocket 失败绝不影响成片。
+- 中英文语言包与前端内联回退字典新增 `genStage*` / `stage*` 词条；`segment_progress.test.mjs`、`smoke_i18n.py` 新增阶段门断言。
+
+## [0.9.6] - 2026-12-21
+
+### Changed
+
+- **时间线段落块文字精简**: `segmentBodyDrag` 由「第{index}段 · 拖动块身排序 · 拖动两端调时长」改为「第{index}段 · 拖动块身排序」（英文 `Segment {index} · drag body to reorder`），三处字典（zh/en 语言包 + 前端内联回退）同步；拖动两端调时长的功能不变，只去掉提示文字。
+- **下方段落按钮随运行段闪烁**: `setGenProgress` / `clearGenProgress` 现在通过轻量 `syncGenTabHighlight()` 给下方「分段时间与提示词」里对应的 `m3td-segment-tab-btn` 切换 `gen-running` 类（不重建 DOM，不打断正在编辑的提示词）；新增闪烁样式，与时间线上运行中的 GEN N 块同步高亮。`renderSegments()` 渲染时也按 `genSegment` 预置该类。
+- **导出方式与全选分段靠左相邻**: `.m3td-segment-head` 由 `space-between` 改为 `flex-start`（+ `flex-wrap`），标题、全选分段、导出方式依次靠左排列，全选与导出紧挨。
+- 版本升至 0.9.6；`smoke_i18n.py` 与 `segment_progress.test.mjs` 新增对应回归断言。
+
+## [0.9.5] - 2026-12-21
+
+### Changed
+
+- **节点默认名改为「MiniMax H3 导演台」**: `MiniMaxH3TimelinePlanner` 的 `display_name` 由 `MiniMax H3 Material Planner` 改为 `MiniMax H3 Director`；中文 `nodeDefs.json` / `brandPlanner` 改为 `MiniMax H3 导演台`，英文同步为 `MiniMax H3 Director`，前端未加载语言包时的回退字符串也一并更新。`__init__.py` 显示名映射、中英文 README 节点表、i18n/规划台回归门同步。旧兼容节点 `MiniMaxH3TimelineDirector` 仍显示「Xiaoneng 导演台 / Xiaoneng Director」，两者不重名；节点内部 ID 与工作流连线不受影响。
+
+## [0.9.4] - 2026-12-21
+
+### Changed
+
+- **素材规划台只保留一个输出**: 删除未接线的 `Prompt Index`（提示词序号）输入与 `Material Plan`（素材规划）输出。`MiniMaxH3TimelinePlanner` 现在只声明 `Segment Plan`（slot 0），`execute()` 只返回这一个规划；`prompt_index` 的选择逻辑不再从节点输入取值，采样器内部仍按段独立处理。中英文 `nodeDefs.json`、示例工作流、`3.导演台V9.0.json` 与 V1 快照同步——下游连线起点从 slot 1 改为 slot 0。
+- **旧工作流僵尸槽位清理**: 删除 `3.导演台V9.0.json` 里保存的 `import_preset` 输入（v0.9.2 已从代码移除）和重复的第二个 `Segment Plan` 输出（Omni 输出移除残留）。
+
+### Fixed
+
+- `tests/smoke_planner_outputs.py` 更新为锁定「4 个输入 + 单一 Segment Plan 输出」；`tests/smoke_timeline_segments.py` 的旧三返回值断言同步为单返回值。后端节点定义改动需重启 ComfyUI 才生效。
+
+## [0.9.3] - 2026-12-20
+
+### Added
+
+- **插入段落按钮放回顶部工具栏（选中段前插入）**: The lower segment panel stays selection/prompt only. A `＋ 在选中段前插入` / `＋ Insert before selected segment` button now sits immediately after `✕ 删除选中段`; click a segment first, then the button inserts an empty segment **in front of** that segment (or at position 0 for the first segment), keeping prompt/assets/colour with their original segments. `segment_windows.mjs` exports `insertIndex()` (`{before:index}` / `{after:index}` / `start` / `end`, legacy numeric = insert after) shared by the toolbar and tests. EN/ZH locales and the inline dictionary updated; nothing was added back to the segment cards.
+
+### Changed
+
+- **工具栏控件顺序**: 分段工具栏现在是「全选分段」在前、「导出方式」在后（`m3td-segment-head` 中两个 label 对调），仅调整显示顺序，勾选/导出逻辑与事件绑定不变。
+- **引导控件中文文案**: `Guide frames` → `引导帧数`, `Apply guide to all` → `开启全局引导`, `Disable all guides` → `关闭全局引导` in `locales/zh/main.json`. The English locale keeps its English wording. The dead `minimax_h3_timeline_preset_applied` frontend listener (left over from the removed preset interface) was deleted.
+
+### Fixed
+
+- **素材规划台运行崩溃（IndexError: list index out of range）**: v0.9.2 删除 Omni 素材包输出时，把 `MiniMaxH3TimelinePlanner.execute()` 末尾的 `return io.NodeOutput(...)` 一并删掉且未补回；节点声明了 2 个输出却返回空值，ComfyUI 在 `cache_update` 里取 `value.outputs[from_socket]` 时越界，队列一运行就报错。现已补回 `return io.NodeOutput(selected_plan, complete_plan)`，顺序与 `define_schema()` 的 `Material Plan` / `Segment Plan` 一致；工作流连线引用的 slot 1（Segment Plan）无需改动。新增 `tests/smoke_planner_outputs.py` 把「execute 返回值数量 == schema 声明输出数量」锁成回归门，并用 AST 扫描确认所有节点 `execute` 均有值返回。
+- **Stale test fixtures**:`tests/smoke_i18n.py` now expects the current node set (no Preset/Omni nodes), validates the new Chinese labels and the insert button binding, and no longer asserts that backend console logs must be English-only. `tests/segment_windows.test.mjs` was rewritten for switch-driven geometry (39-frame seams, five legal windows, insert position) instead of the pre-guide overlap defaults. `tests/smoke_presets.py` is now a removal guard (asserts Preset/Omni interfaces never reappear) instead of a test for deleted nodes. Verified: `node --test tests/segment_windows.test.mjs`, `python tests/smoke_i18n.py`, `python tests/smoke_presets.py`, `node --check` on both JS modules and `py_compile` on all touched Python modules — all pass.
+
 ## [0.9.2] - 2026-12-20
 
 ### Added

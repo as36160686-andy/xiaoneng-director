@@ -34,6 +34,9 @@ assert(pySrc.includes('id="progress_finish"') && pySrc.includes('phase="finish"'
 assert(jsSrc.includes('api.addEventListener("minimax_h3_timeline_progress"'),
   'frontend must listen for the progress event');
 assert(jsSrc.includes('gen-running'), 'frontend must style the running GEN badge');
+assert(jsSrc.includes('syncGenTabHighlight()'), 'lower segment tab buttons must mirror the running GEN highlight');
+assert(jsSrc.includes('m3td-segment-tab-btn.gen-running'), 'running segment tab button must have a flashing style');
+assert(jsSrc.includes('this.syncGenTabHighlight()'), 'progress updates must refresh the lower tab highlight');
 assert(jsSrc.includes('@keyframes m3td-gen-glow'), 'running GEN badge must animate/glow');
 assert(jsSrc.includes('setGenProgress(detail)'), 'UI must expose setGenProgress');
 assert(jsSrc.includes('this.genSegment = segment'), 'UI must track the current segment');
@@ -50,5 +53,29 @@ assert(!enLoc.includes('"genRunning"') && !enLoc.includes('"genFinish"'),
   'English locale must not carry the removed status strings');
 assert(!zhLoc.includes('"genRunning"') && !zhLoc.includes('"genFinish"'),
   'Chinese locale must not carry the removed status strings');
+
+// --- Generation-stage text progress (model load / low-res / high-res / VAE decode) ---
+const liveSrc = readFileSync(new URL('../live_preview.py', import.meta.url), 'utf8');
+assert(liveSrc.includes('def push_stage('), 'backend must expose a best-effort stage broadcaster');
+assert(liveSrc.includes('STAGE_MODEL_LOAD') && liveSrc.includes('STAGE_LOW_SAMPLE') &&
+       liveSrc.includes('STAGE_HIGH_SAMPLE') && liveSrc.includes('STAGE_VAE_DECODE') &&
+       liveSrc.includes('STAGE_DONE'), 'all four stages plus done must be defined');
+assert(liveSrc.includes('"phase": "stage"'), 'stage payload must ride the progress event channel');
+assert(pySrc.includes('stage_segment=number'), 'composition must pass segment id to the sampler for stage reports');
+assert(pySrc.includes('stage=_lp.STAGE_VAE_DECODE'), 'VAE decode stage must be broadcast after decode');
+assert(pySrc.includes('payload["stage"] = _lp.STAGE_DONE'), 'finish must mark the panel done');
+assert(pySrc.includes('stage=_lp.STAGE_LOW_SAMPLE') || liveSrc.includes('STAGE_LOW_SAMPLE'),
+  'low-res sampling stage must be available');
+
+assert(jsSrc.includes('m3td-gen-stage'), 'frontend must render the generation-stage panel');
+assert(jsSrc.includes('data-stage="model_load"') && jsSrc.includes('data-stage="low_sample"') &&
+       jsSrc.includes('data-stage="high_sample"') && jsSrc.includes('data-stage="vae_decode"'),
+  'panel must contain all four stage rows');
+assert(jsSrc.includes('setGenStage(detail)'), 'UI must expose setGenStage');
+assert(jsSrc.includes('resetGenStage()'), 'UI must reset the panel when idle');
+assert(jsSrc.includes('detail?.stage != null'), 'setGenProgress must forward stage events to the panel');
+assert(jsSrc.includes('this.setGenStage({stage: "done"'), 'finish must mark the panel done');
+assert(zhLoc.includes('"genStageTitle": "生成阶段进度"'), 'Chinese locale must carry the stage panel title');
+assert(enLoc.includes('"genStageTitle": "Generation progress"'), 'English locale must carry the stage panel title');
 
 console.log('segment_progress.test.mjs: ALL CHECKS PASSED');

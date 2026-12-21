@@ -90,6 +90,20 @@ export function editWindow(windows, index, mode, frame, defaultFrames, guideOver
   else if (mode === "left") s.endFrame = s.startFrame + alignedLength(Math.max(5, s.endFrame - Math.round(frame)));
   return createWindows(result, result.length, defaultFrames, guideOverlap);
 }
+// Insertion target shared by the toolbar buttons. `before` inserts in front of
+// the selected segment; a plain number keeps the legacy "insert after index"
+// meaning, and start/end are explicit shortcuts.
+const clampIndex = (value, length) => Math.max(0, Math.min(length, Number.isFinite(value) ? value : 0));
+export function insertIndex(windows, mode) {
+  const length = Array.isArray(windows) ? windows.length : 0;
+  if (mode === "start") return 0;
+  if (mode === "end") return length;
+  if (mode && typeof mode === "object") {
+    if (mode.before !== undefined) return clampIndex(Math.floor(Number(mode.before)), length);
+    if (mode.after !== undefined) return clampIndex(Math.floor(Number(mode.after)) + 1, length);
+  }
+  return clampIndex(Math.floor(Number(mode)) + 1, length);
+}
 // Mixer reorder drop rank: final insertion index after removing the dragged
 // item, so a forward move never collapses into a no-op.
 export function reorderDropRank(windows, frame, fromIndex) {

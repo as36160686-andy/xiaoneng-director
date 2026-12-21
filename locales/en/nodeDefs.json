@@ -1,12 +1,8 @@
 {
   "MiniMaxH3TimelinePlanner": {
-    "display_name": "MiniMax H3 Material Planner",
-    "description": "Arrange reference video, images, and audio on a timeline and emit a reusable material plan.",
+    "display_name": "MiniMax H3 Director",
+    "description": "Arrange reference video, images, and audio on a timeline and emit one Segment Plan for the Finite Segment Sampler.",
     "inputs": {
-      "prompt_index": {
-        "name": "Prompt Index",
-        "tooltip": "Optional 1-based segment index used to select that segment's assigned images and audio."
-      },
       "width": {
         "name": "Width"
       },
@@ -23,9 +19,6 @@
     },
     "outputs": {
       "0": {
-        "name": "Material Plan"
-      },
-      "1": {
         "name": "Segment Plan"
       }
     }

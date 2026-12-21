@@ -4,9 +4,22 @@
 
 A ComfyUI custom node pack that concentrates reference videos, paired source audio, fixed guides and standalone images / audio onto one editable timeline, driving MiniMax H3 to generate segmented videos from a single shot to any length — with **selective run + cache composition**, A/V sync, per-segment progress and low-resolution preview.
 
-- Current version: **0.9.0 (V9.0)**, released 2026-12-19. See [CHANGELOG.md](CHANGELOG.md) `[0.9.0]`.
+- Current version: **0.9.9 (V9.0)**, released 2026-12-21. Full history in [CHANGELOG.md](CHANGELOG.md).
 - Companion skill: [xiaoneng-duanju v1.6.59](https://github.com/as36160686-andy/xiaoneng-duanju) — turns a script into eight prompt sets plus a `.mmxpack.zip` director pack that imports into this director.
 - Upstream / reference projects: [Songssx/ComfyUI-MiniMaxH3-TimelineDirector](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector) and [AIMixer/ComfyUI_MiniMaxH3_Director](https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director). This repository is a locally modified branch of the former, focused on selective-run semantics, A/V sync and observability; timeline segment management, by-slot material merge and drag-reorder semantics are based on the latter (AI Mixer).
+
+---
+
+## Recent Changes (v0.9.4 → v0.9.9, 2026-12-21)
+
+- **Node cleanup and rename**: `MiniMax H3 Material Planner` is now **MiniMax H3 Director**. Removed the unused `Prompt Index` input and `Material Plan` output; the node now exposes a single **Segment Plan** output (slot 0) wired to the Finite Segment Sampler. Stale `Import Preset` slots in old workflows were also cleaned up.
+- **Generation stage progress**: a stage panel in the low-res monitor shows ① model load ② low-res sampling (N/6 steps) ③ high-res sampling (N/2 steps) ④ VAE decode, with the active stage pulsing and completed stages checked. Steps are broadcast from the sampler in real time; WebSocket failures never affect output. The panel is left-aligned with the text, and the "No video is available for preview" hint plus the Play preview button were removed.
+- **Timeline interaction**: segment labels shortened to `Segment N · drag body to reorder`; the matching lower segment tab pulses during generation; export mode and select-all sit together on the left; a top-toolbar button inserts a segment before the selected one.
+- **Segment guidance**: per-segment guide frames support `1/5/22/39/56`, with Chinese labels "引导帧数 / 开启·关闭全局引导", aligned with the `xiaoneng-duanju` skill pack contract.
+- **Companion skill**: `xiaoneng-duanju` updated to v1.6.67 with the five guide-frame tiers and four-field director pack contract.
+- Workflows: `导演台V9.0.json` (repo example) and the newly added `3.导演台V9.0.json` (in-use version with complete segment prompts) are both synced to the new node definition.
+
+> Backend node-definition and sampler changes require a **ComfyUI restart**; frontend-only changes take effect after a hard refresh. See [CHANGELOG.md](CHANGELOG.md) for the full itemized history.
 
 ---
 
@@ -62,15 +75,14 @@ Importing a `.mmxpack.zip` sets the inter-segment guidance overlap from the pack
 | Node | Purpose |
 | --- | --- |
 | **Xiaoneng Director** | Editable reference-media timeline (main UI). |
-| **MiniMax H3 Material Planner** | Edit materials and segment time windows; output the H3 plan and ordered Omni media bundle. |
+| **MiniMax H3 Director** | Edit materials and segment time windows; output one `Segment Plan` wired to the Finite Segment Sampler. |
 | **MiniMax H3 Plan Encoder** | Encode the plan into the structure sampling needs (can be placed explicitly inside a native Loop workflow body). |
 | **MiniMax H3 Finite Segment Sampler** | Main finite-segment sampling: graph expansion, segment continuation, masks, cache fill, composition. |
 | **MiniMax H3 Low-Memory Segment Video Sampler** | Low-memory variant: decode → encode each segment to a temp video → release, then compose into a `VIDEO` feeding `SaveVideo` directly. |
 | **MiniMax H3 native-loop node group** | Initialize / Select / Prepare / Accumulate / Finish for free composition with ComfyUI `Start Loop / End Loop`. |
 | **MiniMax H3 Load LoRA** | Load H3 LoRAs in `auto`/`branch`/`fold`/`ref` modes; chainable, with automatic Tela pass-through and ComfyUI fallback. |
 | **MiniMax H3 Two-Stage Sampler** | Bundled SelfLift two-stage progressive-resolution sampling. |
-| **MiniMax H3 Preset Export / Local Preset Loader** | Export presets (config-only / with media) and load local presets. |
-| **MiniMax H3 Omni Media-Bundle Prompt Bridge** | Hand the ordered media bundle to the Prompt Rewriter Omni backend for prompt expansion. |
+| **Director Pack import / export** | Toolbar buttons that pack/restore the timeline, per-segment prompts, guide frames and referenced media. |
 
 Internal nodes (cache read/write, audio restore / fill, VRAM cleanup, progress, preview, output trim, etc.) are wired automatically by the main node — no manual connections needed.
 

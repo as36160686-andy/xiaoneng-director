@@ -1561,20 +1561,13 @@ class MiniMaxH3TimelinePlanner(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MiniMaxH3TimelinePlanner",
-            display_name="MiniMax H3 Material Planner",
+            display_name="MiniMax H3 Director",
             description=(
-                "Edit a timeline and output a lightweight material plan. The plan may feed a prompt "
-                "rewriter before the rewritten prompt and same plan enter the H3 Plan Encoder, avoiding cycles."
+                "Edit a timeline and output a single Segment Plan for the Finite Segment Sampler. "
+                "Prompt rewriting happens inside the sampler, so no external encoder loop is needed."
             ),
             category="model/conditioning/minimax",
             inputs=[
-                io.Int.Input(
-                    "prompt_index", display_name="Prompt Index", optional=True,
-                    force_input=True, tooltip=(
-                        "Optional. Connect a segment prompt index to output only the images and standalone "
-                        "audio assigned to that segment. Leave disconnected to use all materials."
-                    ),
-                ),
                 io.Int.Input("width", default=1344, min=32, max=16384, step=32),
                 io.Int.Input("height", default=768, min=32, max=16384, step=32),
                 io.Float.Input(
@@ -1584,7 +1577,6 @@ class MiniMaxH3TimelinePlanner(io.ComfyNode):
                 io.String.Input("timeline_data", default="", multiline=True),
             ],
             outputs=[
-                TimelinePlan.Output(display_name="Material Plan"),
                 io.Custom("MINIMAX_H3_FINITE_SEGMENT_PLAN").Output(display_name="Segment Plan"),
             ],
             hidden=[io.Hidden.unique_id],
@@ -1592,28 +1584,16 @@ class MiniMaxH3TimelinePlanner(io.ComfyNode):
 
     @classmethod
     def execute(
-        cls, width, height, generation_seconds, timeline_data="",
-        prompt_index=None, unique_id=None,
+        cls, width, height, generation_seconds, timeline_data="", unique_id=None,
     ) -> io.NodeOutput:
-        source_timeline_data = timeline_data
-        source_width, source_height = width, height
-        source_seconds = generation_seconds
-        complete_plan = _create_timeline_plan(
-            source_timeline_data, source_width, source_height, source_seconds, None
+        segment_plan = _create_timeline_plan(
+            timeline_data, width, height, generation_seconds, None
         )
-        # The sampler validates prompts only when this output is actually used.
-        # Existing single-segment encoder/Omni workflows remain usable while editing.
-        selected_plan = complete_plan
-        config = complete_plan["timeline"].get("segmentConfig", {})
-        if prompt_index is not None:
-            selected_plan = _create_timeline_plan(
-                source_timeline_data, source_width, source_height, source_seconds, prompt_index,
-            )
-        elif config.get("mode") == "timeline" and int(config.get("count", 0)) > 0:
-            selected_plan = _create_timeline_plan(
-                source_timeline_data, source_width, source_height, source_seconds,
-                int(config.get("activeIndex", 0)) + 1,
-            )
+        # Emit exactly the one declared output (Segment Plan).  The previous
+        # Material Plan / Omni outputs were removed; dropping this return made
+        # the node yield no outputs and downstream links raised IndexError on
+        # value.outputs[from_socket].
+        return io.NodeOutput(segment_plan)
 
 
 class MiniMaxH3TimelineEncoder(io.ComfyNode):

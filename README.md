@@ -2,11 +2,24 @@
 
 一个 ComfyUI 自定义节点包：把参考视频、配对原声、固定 Guide、独立图片 / 音频集中到一条可编辑时间线上，驱动 MiniMax H3 生成从单镜到任意长度的分段视频，并支持**选段运行 + 缓存拼接**、音画同步、逐段进度与低清预览。
 
-- 当前版本：**0.9.1（V9.0）**，发布日期 2026-12-20，变更见 [CHANGELOG.md](CHANGELOG.md) `[0.9.1]`。
+- 当前版本：**0.9.9（V9.0）**，发布日期 2026-12-21，完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 - 配套 skill：[xiaoneng-duanju v1.6.59](https://github.com/as36160686-andy/xiaoneng-duanju) — 从剧本产出八提示词与 `.mmxpack.zip` 导演包，导入本导演台即可生成。
 - 上游 / 参考项目：[Songssx/ComfyUI-MiniMaxH3-TimelineDirector](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector)、[AIMixer/ComfyUI_MiniMaxH3_Director](https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director)。本仓库是在前者基础上的本地改造分支，重点在选段运行语义、音画同步与可观测性；时间线分段管理、按槽素材合并与拖拽排序语义参考了后者（AI 搅拌手）。
 
 [简体中文](README_CN.md) · [English](README_EN.md)
+
+---
+
+## 最近改动（v0.9.4 → v0.9.9，2026-12-21）
+
+- **节点精简与改名**：`MiniMax H3 素材规划台` 更名为 **MiniMax H3 导演台**；删除无人连接的「提示词序号」输入与「素材规划」输出，现在只保留一个 **分段规划（Segment Plan）** 输出直连有限分段采样（slot 0）。旧工作流里的「导入预设」僵尸槽位也已清理。
+- **生成阶段进度**：低清视频监看区新增「生成阶段进度」面板，依次显示①模型加载 ②低清采样（N/6 步）③高清采样（N/2 步）④VAE 解码，当前阶段圆点闪烁、完成打勾；步数为采样器真实广播，WebSocket 异常绝不影响成片。面板已靠左与文字对齐，并去掉了「当前没有可预览的视频」提示文字和「播放预览」按钮。
+- **时间线交互**：段落块文字精简为「第 N 段 · 拖动块身排序」；运行时下方分段时间与提示词的对应段落按钮同步闪烁；导出方式与全选分段靠左相邻；支持顶部工具栏「在选中段前插入」。
+- **段间引导**：单段引导帧数支持 `1/5/22/39/56` 五档，控件已中文化为「引导帧数」「开启/关闭全局引导」，与 `xiaoneng-duanju` skill 导包契约对齐。
+- **配套 skill**：`xiaoneng-duanju` 升至 v1.6.67，同步五档引导帧与导演包四字段契约。
+- 工作流：`导演台V9.0.json`（仓库示例）与新增的 `3.导演台V9.0.json`（实际使用版，分段提示词完整）均已同步到新节点定义。
+
+> 后端节点定义与采样器改动需**重启 ComfyUI** 生效；纯前端调整硬刷新界面即可。完整逐项说明见 [CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
@@ -91,15 +104,14 @@
 | 节点 | 作用 |
 | --- | --- |
 | **Xiaoneng Director** | 可编辑参考媒体时间线（主 UI）。 |
-| **MiniMax H3 Material Planner** | 编辑素材与segment 时间窗，输出 H3 plan 与有序 Omni 素材包。 |
+| **MiniMax H3 Director** | 编辑素材与 segment 时间窗，只输出一个 `Segment Plan` 连接有限分段采样。 |
 | **MiniMax H3 Plan Encoder** | 把 plan 编码为采样所需结构（原生 Loop 工作流可显式放入循环体）。 |
 | **MiniMax H3 Finite Segment Sampler** | 有限分段主采样：构图展开、段续接、掩码、缓存填充、拼接。 |
 | **MiniMax H3 Low-Memory Segment Video Sampler** | 低内存版本：逐段解码→编码到临时视频→释放，最后拼接为 `VIDEO` 直连 `SaveVideo`。 |
 | **MiniMax H3 native-loop 节点组** | Initialize / Select / Prepare / Accumulate / Finish，供 ComfyUI `Start Loop / End Loop` 自由编排。 |
 | **MiniMax H3 Load LoRA** | 加载 H3 LoRA，`auto`/`branch`/`fold`/`ref` 模式，可串联，自动 Tela 透传 + ComfyUI 回退。 |
 | **MiniMax H3 Two-Stage Sampler** | 内置 SelfLift 两阶段渐进分辨率采样。 |
-| **MiniMax H3 Preset Export / Local Preset Loader** | 导出预设（仅配置 / 含媒体）与加载本地预设。 |
-| **MiniMax H3 Omni Media-Bundle Prompt Bridge** | 把有序素材包交给 Prompt Rewriter Omni 后端改写提示词。 |
+| **导演包导入 / 导出** | 规划台工具栏按钮，打包/恢复时间线编排、逐段提示词、引导帧与引用素材。 |
 
 内部节点（缓存读写、音频恢复 / 填充、显存清理、进度、预览、输出裁剪等）随主节点自动接入，不需要手动连线。
 

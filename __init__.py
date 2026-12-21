@@ -83,7 +83,7 @@ NODE_CLASS_MAPPINGS = {
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "MiniMaxH3TimelineDirector": "Xiaoneng Director",
-    "MiniMaxH3TimelinePlanner": "MiniMax H3 Material Planner",
+    "MiniMaxH3TimelinePlanner": "MiniMax H3 Director",
     "MiniMaxH3TimelineEncoder": "MiniMax H3 Plan Encoder",
     "MiniMaxH3FiniteSegmentSampler": "MiniMax H3 Finite Segment Sampler",
     "MiniMaxH3FiniteLoopInitialize": "MiniMax H3 Initialize Segment Loop",
@@ -111,7 +111,7 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "MiniMaxH3InternalSampler": "MiniMax H3 Internal Sampler",
     "MiniMaxH3LoraLoader": "MiniMax H3 Load LoRA",
     "MiniMaxH3TimelineSelfLiftSampler": "MiniMax H3 Two-Stage Sampler",
-    "MiniMaxH3FiniteSegmentVideoSampler": "MiniMax H3 有限分段采样(低内存版本)",
+    "MiniMaxH3FiniteSegmentVideoSampler": "MiniMax H3 Finite Segment Video Sampler (Low VRAM)",
     "MiniMaxH3SegmentVideoInitialize": "MiniMax H3 Initialize Temporary Segment Video",
     "MiniMaxH3SegmentVideoArchive": "MiniMax H3 Archive Temporary Segment Video",
     "MiniMaxH3SegmentVideoOutput": "MiniMax H3 Finish Temporary Segment Video",

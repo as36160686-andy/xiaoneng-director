@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_NODES = {
     "MiniMaxH3TimelineDirector", "MiniMaxH3TimelinePlanner",
-    "MiniMaxH3TimelineEncoder", "MiniMaxH3OmniPromptBridge",
+    "MiniMaxH3TimelineEncoder", "MiniMaxH3LoraLoader",
     "MiniMaxH3AddLatentGuide", "MiniMaxH3VisualDifferenceMetrics",
     "MiniMaxH3FiniteSegmentExpansion", "MiniMaxH3FiniteSegmentSampler",
     "MiniMaxH3FiniteLatentContinuation", "MiniMaxH3FiniteSegmentFinalize",
@@ -17,7 +17,6 @@ EXPECTED_NODES = {
     "MiniMaxH3FiniteLoopInitialize", "MiniMaxH3FiniteLoopSegment",
     "MiniMaxH3FiniteLoopPrepare", "MiniMaxH3FiniteLoopAccumulate",
     "MiniMaxH3FiniteLoopOutput",
-    "MiniMaxH3PresetLoader", "MiniMaxH3PresetExporter",
 }
 
 
@@ -40,15 +39,35 @@ def main() -> None:
     assert 'widgetHost.style.setProperty("width", `${hostWidth}px`, "important")' in javascript
     assert 'widgetHost.style.setProperty("min-width", `${hostWidth}px`, "important")' in javascript
 
-    for relative in (
-        "__init__.py", "minimax_h3_timeline_director.py",
-        "minimax_h3_finite_segments.py", "experimental_latent_guide.py",
-        "drift_control_av.py",
-        "preset_nodes.py",
-        "js/minimax_h3_timeline_director.js",
-    ):
-        source = (ROOT / relative).read_text(encoding="utf-8")
-        assert not re.search(r"[\u3400-\u9fff]", source), f"Hard-coded CJK remains in {relative}"
+    # Chinese UI labels are authoritative in locales/zh; backend console logs
+    # and progress messages deliberately stay in Chinese for the shop floor.
+    assert zh_timeline["guideFrames"] == "引导帧数"
+    assert zh_timeline["guideApplyAll"] == "开启全局引导"
+    assert zh_timeline["guideDisableAll"] == "关闭全局引导"
+    assert zh_timeline["insertBeforeSegment"] == "＋ 在选中段前插入"
+    assert 'data-action="insertSegmentBefore"' in javascript
+    assert "this.insertSegment({before: this.activeSegment||0})" in javascript
+
+    # Material Planner is now labelled "MiniMax H3 Director" in both locales
+    # and in the frontend fallback; the legacy Director node keeps its own name.
+    assert zh_timeline["brandPlanner"] == "MiniMax H3 导演台"
+    assert en_timeline["brandPlanner"] == "MiniMax H3 Director"
+
+    # Generation-stage progress panel labels must exist in both locales.
+    assert zh_timeline["genStageTitle"] == "生成阶段进度"
+    assert en_timeline["genStageTitle"] == "Generation progress"
+    for key in ("stageModelLoad", "stageLowSample", "stageHighSample", "stageVaeDecode", "stageDone"):
+        assert key in en_timeline and key in zh_timeline, f"stage label missing: {key}"
+    assert zh_nodes["MiniMaxH3TimelinePlanner"]["display_name"] == "MiniMax H3 导演台"
+    assert en_nodes["MiniMaxH3TimelinePlanner"]["display_name"] == "MiniMax H3 Director"
+    assert 'brandPlanner: "MiniMax H3 Director"' in javascript
+
+    # Segment block label keeps only the drag-to-reorder hint; the redundant
+    # "drag edges to resize" hint was removed from all three dictionaries.
+    assert zh_timeline["segmentBodyDrag"] == "第{index}段 · 拖动块身排序"
+    assert en_timeline["segmentBodyDrag"] == "Segment {index} · drag body to reorder"
+    assert "drag edges to resize" not in javascript
+    assert "拖动两端调时长" not in (ROOT / "locales/zh/main.json").read_text(encoding="utf-8")
     print("localization smoke test: PASS")
 
 

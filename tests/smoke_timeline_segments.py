@@ -62,12 +62,9 @@ else:raise AssertionError('partial segment prompt mode accepted')
 director=sys.modules[finite.__package__+'.minimax_h3_timeline_director']
 source['timeline']['segmentConfig']['activeIndex']=1
 with patch.object(director,'_create_prompt_media_bundle',side_effect=lambda plan:plan):
-    selected,bundle,complete=director.MiniMaxH3TimelinePlanner.execute(
+    complete,=director.MiniMaxH3TimelinePlanner.execute(
         640,352,8,json.dumps(source['timeline']),
     )
-    assert selected['prompt_index']==2 and bundle['prompt_index']==2
-    assert selected['length']==73 and selected['generation_seconds']==73/24
-    assert [a['id'] for a in selected['timeline']['images']]==['p1']
     assert complete['prompt_index'] is None
     assert finite._require_finite_plan(complete)['segment_lengths']==[56,73,39]
 # Source clips stay on their global clock and expose only this window's intersection.
