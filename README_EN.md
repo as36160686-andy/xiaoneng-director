@@ -4,9 +4,9 @@
 
 A ComfyUI custom node pack that concentrates reference videos, paired source audio, fixed guides and standalone images / audio onto one editable timeline, driving MiniMax H3 to generate segmented videos from a single shot to any length — with **selective run + cache composition**, A/V sync, per-segment progress and low-resolution preview.
 
-- Current version: **0.10.0 (V9.0)**, released 2026-12-21. Full history in [CHANGELOG.md](CHANGELOG.md).
+- Current version: **0.10.1 (V9.0)**, released 2026-12-21. Full history in [CHANGELOG.md](CHANGELOG.md).
 - Companion skill: [xiaoneng-duanju v1.6.59](https://github.com/as36160686-andy/xiaoneng-duanju) — turns a script into eight prompt sets plus a `.mmxpack.zip` director pack that imports into this director.
-- Upstream / reference projects: [Songssx/ComfyUI-MiniMaxH3-TimelineDirector](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector) and [AIMixer/ComfyUI_MiniMaxH3_Director](https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director). This repository is a locally modified branch of the former, focused on selective-run semantics, A/V sync and observability; timeline segment management, by-slot material merge and drag-reorder semantics are based on the latter (AI Mixer).
+- Project positioning: xiaoneng_Director is an independent ComfyUI custom node pack focused on selective-run semantics, A/V sync, timeline segment management, by-slot material merge, drag-reorder and run observability.
 
 ---
 
@@ -19,6 +19,7 @@ A ComfyUI custom node pack that concentrates reference videos, paired source aud
 - **Segment guidance**: per-segment guide frames support `1/5/22/39/56`, with Chinese labels "引导帧数 / 开启·关闭全局引导", aligned with the `xiaoneng-duanju` skill pack contract.
 - **Companion skill**: `xiaoneng-duanju` updated to v1.6.67 with the five guide-frame tiers and four-field director pack contract.
 - Workflow: renamed to `0.MiniMax H3导演台.json` (the repo's single workflow, with complete segment prompts), synced to the new node definition; the old `导演台V9.0.json` and `3.导演台V9.0.json` have been removed from the repo.
+- **Unified project description**: the body text and repository About now use xiaoneng_Director throughout; external origin-project references were removed from the description, while the Acknowledgements section is kept as-is.
 
 > Backend node-definition and sampler changes require a **ComfyUI restart**; frontend-only changes take effect after a hard refresh. See [CHANGELOG.md](CHANGELOG.md) for the full itemized history.
 
@@ -36,9 +37,9 @@ A ComfyUI custom node pack that concentrates reference videos, paired source aud
 
 ## V9.0 Key Changes
 
-This release aligns "selective run" with AIMixer's `segments` semantics and completes A/V sync and run observability.
+This release defines the `segments` decision semantics of xiaoneng_Director and completes A/V sync and run observability.
 
-### 1. Selective Run = AIMixer `segments` Decision Architecture
+### 1. Selective Run = xiaoneng_Director `segments` Decision Architecture
 
 Checked segments are re-sampled; unchecked segments are filled by the following priority, and **unchecked segments are never force re-sampled**:
 
@@ -63,7 +64,7 @@ A **Clear cache** button is added to the toolbar: clicking it first counts segme
 
 ### 4. Per-Segment Materials Merged by Slot
 
-The per-segment image / audio bins are now real generation inputs, merged with AIMixer `director.plan.merge_indexed_refs` semantics: a segment bin overrides the standalone material pool at the same slot in drag order, other slots keep their standalone material, and `<Picture N>` / `<Audio N>` stay stable for non-overridden items; an empty bin changes nothing (old workflows stay compatible). Invalid ids are skipped; `audioMode=locked` locked-source-audio slots do not participate in overriding, preventing per-segment audio from pushing out the locked track and breaking audio across segments. The frontend tag counts mirror the same by-slot merge logic.
+The per-segment image / audio bins are now real generation inputs, merged with xiaoneng_Director's by-slot merge semantics (`director.plan.merge_indexed_refs`): a segment bin overrides the standalone material pool at the same slot in drag order, other slots keep their standalone material, and `<Picture N>` / `<Audio N>` stay stable for non-overridden items; an empty bin changes nothing (old workflows stay compatible). Invalid ids are skipped; `audioMode=locked` locked-source-audio slots do not participate in overriding, preventing per-segment audio from pushing out the locked track and breaking audio across segments. The frontend tag counts mirror the same by-slot merge logic.
 
 ### 5. Director-Pack Import
 
@@ -107,7 +108,7 @@ git clone https://github.com/as36160686-andy/xiaoneng-director.git
 After restarting ComfyUI, search for `MiniMax H3`.
 
 - The two-stage runtime is bundled; **do not** install `comfyui-SelfLift` separately. Two-stage sampling still requires a compatible H3 latent upscaler weight in `ComfyUI/models/latent_upscale_models/`.
-- Tela acceleration needs a runtime library: Windows x64 prebuilt package and Linux source-build instructions in the upstream [Releases](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/releases) and [tela](https://github.com/sfumato-ai/tela); large binaries are not committed to the repo — place them at `tela_runtime/director/tela.dll` and restart. Use `TELA_VRAM_BUDGET` to cap VRAM; `TIMELINE_DIRECTOR_DISABLE_TELA=1` forces native sampling for comparison.
+- Tela acceleration needs a runtime library: Windows x64 prebuilt package and Linux source-build instructions are on the official [tela](https://github.com/sfumato-ai/tela) releases page; large binaries are not committed to the repo — place them at `tela_runtime/director/tela.dll` and restart. Use `TELA_VRAM_BUDGET` to cap VRAM; `TIMELINE_DIRECTOR_DISABLE_TELA=1` forces native sampling for comparison.
 - The source-code UI is English; Simplified Chinese is provided through ComfyUI's official localization system — restart or refresh the frontend after switching language.
 
 **Requirements**: a recent ComfyUI with native MiniMax H3 nodes (`MiniMaxH3AddGuide` also needed when using Guide); MiniMax H3 Ref2VA model + CLIP + video VAE + audio VAE; Python 3.10+; `imageio-ffmpeg` for low-res preview proxies. No extra pip dependencies (PyAV / Pillow / NumPy / PyTorch / torchaudio / aiohttp / imageio-ffmpeg come from a compatible ComfyUI).

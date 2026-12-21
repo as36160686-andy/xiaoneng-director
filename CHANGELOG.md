@@ -4,6 +4,14 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This project is released under GPL-3.0.
 
+## [0.10.1] - 2026-12-21
+
+### Changed
+
+- **项目描述统一为 xiaoneng_Director**: 按用户要求，三份 README 正文与本仓库 About 描述不再出现 AIMixer / 搅拌手导演台 / 时间线导演台 / `AIMixer/ComfyUI_MiniMaxH3_Director` / `Songssx/ComfyUI-MiniMaxH3-TimelineDirector` 相关信息；项目定位、选段/按槽合并语义一律表述为 xiaoneng_Director 自身能力，标题统一为「xiaoneng_Director 导演台」。致谢章节（作者与来源致谢）按要求原样保留。
+- **资源链接去来源化**: Tela 预编译包改指向 `sfumato-ai/tela` 官方发布页；安装 `git clone` 改指向本仓库 `as36160686-andy/xiaoneng-director`；案例展示段去掉指向外部仓库 Release 的视频链接，保留案例文字说明；功能更新时间线去掉指向外部仓库的 PR 链接，保留贡献者致谢。示例工作流文件名 `0.MiniMax H3导演台.json` 是用户正式命名的产品名，不属于来源项目信息，保持不变。
+- `docs/AGENT_LONG_VIDEO_GUIDE_CN.md` 标题与正文中的「时间线导演台」同步改为 xiaoneng_Director 导演台。
+
 ## [0.10.0] - 2026-12-21
 
 ### Added

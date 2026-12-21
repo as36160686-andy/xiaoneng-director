@@ -1,6 +1,6 @@
 [project]
 name = "xiaoneng-director"
-version = "0.10.0"
+version = "0.10.1"
 description = "Editable reference media timeline for ComfyUI MiniMax H3 Reference to Video"
 readme = "README.md"
 license = {file = "LICENSE"}

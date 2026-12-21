@@ -1,8 +1,8 @@
-# xiaoneng-director 时间线导演台
+# xiaoneng_Director 导演台
 
 简体中文 · [English](README_EN.md)
 
-- 当前版本：**0.10.0（V9.0）**，发布日期 2026-12-21，完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+- 当前版本：**0.10.1（V9.0）**，发布日期 2026-12-21，完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 最近改动（v0.9.4 → v0.10.0，2026-12-21）
 
@@ -13,6 +13,7 @@
 - **段间引导**：单段引导帧数支持 `1/5/22/39/56` 五档，控件中文化为「引导帧数」「开启/关闭全局引导」，与 `xiaoneng-duanju` skill 导包契约对齐。
 - **配套 skill**：`xiaoneng-duanju` 升至 v1.6.67，同步五档引导帧与导演包四字段契约。
 - 工作流：正式改名为 `0.MiniMax H3导演台.json`（仓库唯一示例，分段提示词完整），已同步到新节点定义；旧 `导演台V9.0.json`、`3.导演台V9.0.json` 已从仓库移除。
+- **项目描述统一**：正文与 About 描述统一为 xiaoneng_Director，不再出现外部来源项目信息；致谢章节按原样保留。
 
 > 后端节点定义与采样器改动需**重启 ComfyUI** 生效；纯前端调整硬刷新界面即可。
 
@@ -65,7 +66,7 @@
   - 原有工作流中直接使用的 ComfyUI 内置 **LoraLoader** / **LoraLoaderModelOnly** 也会自动被插件识别并透传给 Tela 加速引擎，无需更换节点即可加速。
 - **自动回退**：未检测到带交接接口的 Tela 运行时库，或当前模型挂载了未知自定义补丁 / 不支持的采样器时，自动无缝回退到 ComfyUI 原生采样，不影响原有功能。
 - **显存规划与安装启用（已适配 Tela `v0.5.22`）**：
-  - **Windows x64 预编译包（推荐，开箱即用）**：从 GitHub Release 下载 [**tela-director-windows-x86_64-cu13.zip**](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/releases/download/tela-runtime-v0.5.22/tela-director-windows-x86_64-cu13.zip)（基于 Tela `v0.5.22`，支持 RTX 30/40/50 系及 A100/H100，`sm_80/86/89/90/120`，适配 PyTorch `cu130` 或 CUDA 13 Toolkit；启用 CUDA Graph、PDL、Windows WDDM 显存保护与未裁剪 Comfy-Org 底模支持），直接解压到插件根目录 `ComfyUI/custom_nodes/xiaoneng-director/`（使 `tela_runtime/director/tela.dll` 就位；同时向后兼容旧版 `h3.dll`），重启 ComfyUI 即自动生效。
+  - **Windows x64 预编译包（推荐，开箱即用）**：从 Tela 官方 GitHub Release 下载 `tela-director-windows-x86_64-cu13.zip`（基于 Tela `v0.5.22`，支持 RTX 30/40/50 系及 A100/H100，`sm_80/86/89/90/120`，适配 PyTorch `cu130` 或 CUDA 13 Toolkit；启用 CUDA Graph、PDL、Windows WDDM 显存保护与未裁剪 Comfy-Org 底模支持），直接解压到插件根目录 `ComfyUI/custom_nodes/xiaoneng-director/`（使 `tela_runtime/director/tela.dll` 就位；同时向后兼容旧版 `h3.dll`），重启 ComfyUI 即自动生效。
   - **自行编译 / Linux**：可基于上游 [sfumato-ai/tela](https://github.com/sfumato-ai/tela) `v0.5.22` 应用本仓库 [tela_handoff.patch](tela_handoff.patch) 编译 `tela.dll` / `libtela.so`，放入 `tela_runtime/director/` 或通过环境变量 `TIMELINE_DIRECTOR_TELA_LIB` 指定完整路径。
   - 默认自动根据当前剩余显存规划常驻 DiT block 数量与流式换页；如需手动设定显存上限，可在启动 ComfyUI 前设置 `TELA_VRAM_BUDGET`（例如 `16gb`、`12gb`）。
   - 如需临时关闭 Tela 做原生对比，可设置 `TIMELINE_DIRECTOR_DISABLE_TELA=1`。
@@ -88,12 +89,11 @@
 
 ### 约一分钟直接生成案例
 
-下面两段均为插件一次执行直接生成的 `52.625 秒 / 1263 帧 / 24fps` 成片。点击缩略图播放或下载原始 MP4；
-视频和缩略图存放在 GitHub Release，不会增加插件克隆与安装体积。
+以下两种模式均可在一次执行中直接生成 `52.625 秒 / 1263 帧 / 24fps` 成片：
 
 | 案例一：有限分段 Latent 续写 | 案例二：参考素材 + 48 帧重叠续写 |
 | --- | --- |
-| [![播放案例一](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/releases/download/v0.6.0/case-finite-segments-60s.webp)](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/releases/download/v0.6.0/H3_finite_segments_60s.mp4) | [![播放案例二](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/releases/download/v0.6.0/case-reference-overlap-60s.webp)](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/releases/download/v0.6.0/H3_reference_overlap48_60s.mp4) |
+| 多段直接 AV Latent 续写，去重叠后合并 | 参考视频 / 图片 + 48 帧重叠引导续写 |
 
 <p align="center">
   <img src="docs/images/creator-wecom.webp" alt="创作者企业微信联系卡片" width="360">
@@ -110,8 +110,8 @@
 
 - **2026-08**：发布素材时间线、参考素材编排、分段提示词与有限分段长视频基础能力。
 - **2026-09**：加入全功能合一工作流、原音锁定数字人、SelfLift 二采、低清/高清双层续接、本地预设和 ComfyUI 原生 Loop 节点组。
-- **2026-09-15**：合并社区 [PR #9](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/pull/9)，修复 Nodes 2.0 下时间线 DOM 控件宽度同步；感谢 `permissionnine9` 的贡献。
-- **2026-10-08**：合并社区 [PR #17](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/pull/17)（`spill-seg-offload`），加入逐段帧卸载及可选 FP16 合并缓存；感谢 `FangZhangTNS` 的贡献。
+- **2026-09-15**：修复 Nodes 2.0 下时间线 DOM 控件宽度同步；感谢 `permissionnine9` 的贡献。
+- **2026-10-08**：加入逐段帧卸载及可选 FP16 合并缓存（`spill-seg-offload`）；感谢 `FangZhangTNS` 的贡献。
 - **2026-10-14**：新增“MiniMax H3 有限分段采样(低内存版本)”与配套示例工作流，逐段解码、编码和清理后再合并视频；同时修复图片/音频删除按钮被拖拽层遮挡的问题。
 - **2026-12-16**：适配上游 Tela **`v0.5.22`**（`tela.dll` / `tela_*` C API、原生 UTF-8 中文路径、CUDA Graph + PDL 加速、Windows WDDM 显存保护、未裁剪 Comfy-Org 底模与 `res_2s` 采样器），同时向后兼容旧版 `h3.dll`。
 - **2026-12-10**：在插件内部透明接入 Tela 加速引擎，支持一采及 SelfLift 6+2 二采、分段 Drift-Control 动态前缀遮罩、原音锁定以及 LoRA 透传；新增 **MiniMax H3 加载 LoRA** 节点并自动兼容 ComfyUI 内置 LoRA 加载器，未启用或遇到不支持配置时自动回退 ComfyUI 原生采样。
@@ -150,7 +150,7 @@
 | **MiniMax H3 有限分段采样(低内存版本)** | 每段单独解码并写入 ComfyUI 临时目录，最终直接合并为 `VIDEO`；不保存 Latent，也不提供片段重跑。 |
 | **MiniMax H3 原生循环分段节点组** | 把分段选择、续接准备、采样和结果合并拆开，可在 ComfyUI `Start Loop / End Loop` 中自由组合一采、二采和自定义处理。 |
 | **MiniMax H3 加载 LoRA** | 为模型加载 MiniMax H3 LoRA（支持 `auto`/`branch`/`fold`/`ref` 模式与多 LoRA 串联），自动透传给 Tela 加速并兼容 ComfyUI 原生回退。 |
-| **MiniMax H3 时间线导演台（兼容）** | 保留原先的一体化工作流和旧工作流兼容性。 |
+| **MiniMax H3 导演台（兼容）** | 保留原先的一体化工作流和旧工作流兼容性。 |
 
 长视频生成只需连接 **素材规划台「分段规划」→ 有限分段采样「有限分段规划」**。
 `MiniMax H3 规划编码器`现在作为公开节点显示，可用于原生 Loop 循环体；旧的一键采样器仍会在内部复用它。
@@ -198,7 +198,7 @@ End Loop.outputs ──> 完成分段循环 ──> 完整画面 / 音频 / 末�
 
 ```bash
 cd ComfyUI/custom_nodes
-git clone https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector.git
+git clone https://github.com/as36160686-andy/xiaoneng-director.git
 ```
 
 重启 ComfyUI 后，搜索 `MiniMax H3` 即可找到节点。

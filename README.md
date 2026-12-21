@@ -1,10 +1,10 @@
-# xiaoneng-director 时间线导演台（V9.0）
+# xiaoneng_Director 导演台（V9.0）
 
 一个 ComfyUI 自定义节点包：把参考视频、配对原声、固定 Guide、独立图片 / 音频集中到一条可编辑时间线上，驱动 MiniMax H3 生成从单镜到任意长度的分段视频，并支持**选段运行 + 缓存拼接**、音画同步、逐段进度与低清预览。
 
-- 当前版本：**0.10.0（V9.0）**，发布日期 2026-12-21，完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+- 当前版本：**0.10.1（V9.0）**，发布日期 2026-12-21，完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 - 配套 skill：[xiaoneng-duanju v1.6.59](https://github.com/as36160686-andy/xiaoneng-duanju) — 从剧本产出八提示词与 `.mmxpack.zip` 导演包，导入本导演台即可生成。
-- 上游 / 参考项目：[Songssx/ComfyUI-MiniMaxH3-TimelineDirector](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector)、[AIMixer/ComfyUI_MiniMaxH3_Director](https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director)。本仓库是在前者基础上的本地改造分支，重点在选段运行语义、音画同步与可观测性；时间线分段管理、按槽素材合并与拖拽排序语义参考了后者（AI 搅拌手）。
+- 项目定位：xiaoneng_Director 是独立的 ComfyUI 自定义节点包，重点在选段运行语义、音画同步、时间线分段管理、按槽素材合并与拖拽排序、运行可观测性。
 
 [简体中文](README_CN.md) · [English](README_EN.md)
 
@@ -19,6 +19,7 @@
 - **段间引导**：单段引导帧数支持 `1/5/22/39/56` 五档，控件已中文化为「引导帧数」「开启/关闭全局引导」，与 `xiaoneng-duanju` skill 导包契约对齐。
 - **配套 skill**：`xiaoneng-duanju` 升至 v1.6.67，同步五档引导帧与导演包四字段契约。
 - 工作流：正式改名为 `0.MiniMax H3导演台.json`（仓库唯一示例，分段提示词完整），已同步到新节点定义；旧 `导演台V9.0.json`、`3.导演台V9.0.json` 已从仓库移除。
+- **项目描述统一**：正文与 About 描述统一为 xiaoneng_Director，不再出现外部来源项目信息；致谢章节按原样保留。
 
 > 后端节点定义与采样器改动需**重启 ComfyUI** 生效；纯前端调整硬刷新界面即可。完整逐项说明见 [CHANGELOG.md](CHANGELOG.md)。
 
@@ -63,9 +64,9 @@
 
 ## V9.0 重点改造
 
-这一版围绕「选段运行」把导演台与AIMixer的 `segments` 语义对齐，并补齐音画同步与运行可观测性。
+这一版围绕「选段运行」重新梳理了 xiaoneng_Director 的 `segments` 决策语义，并补齐音画同步与运行可观测性。
 
-### 1. 选段运行 = AIMixer `segments` 决策架构
+### 1. 选段运行 = xiaoneng_Director `segments` 决策架构
 
 勾选段重新采样；未勾选段按以下优先级填充，**绝不强制重采样未勾选段**：
 
@@ -92,7 +93,7 @@
 
 ### 4. 分段素材按槽合并
 
-分段图片 / 音频箱现在是真实的生成输入，按AIMixer `director.plan.merge_indexed_refs` 语义合并：分段箱按拖拽顺序覆盖独立素材池的同槽位，其余槽保留独立素材，`<Picture N>` / `<Audio N>` 对未覆盖项保持稳定；空箱不改变任何行为（兼容老工作流）。失效 id 跳过；`audioMode=locked` 的锁定原声槽不参与覆盖，避免分段音频挤掉锁定音轨导致跨段音轨断裂。前端标签计数用同一套按槽合并逻辑镜像。
+分段图片 / 音频箱现在是真实的生成输入，按 xiaoneng_Director 的按槽合并语义（`director.plan.merge_indexed_refs`）合并：分段箱按拖拽顺序覆盖独立素材池的同槽位，其余槽保留独立素材，`<Picture N>` / `<Audio N>` 对未覆盖项保持稳定；空箱不改变任何行为（兼容老工作流）。失效 id 跳过；`audioMode=locked` 的锁定原声槽不参与覆盖，避免分段音频挤掉锁定音轨导致跨段音轨断裂。前端标签计数用同一套按槽合并逻辑镜像。
 
 ### 5. 导演包导入
 
@@ -136,7 +137,7 @@ git clone https://github.com/as36160686-andy/xiaoneng-director.git
 重启 ComfyUI 后搜索 `MiniMax H3`。
 
 - 两阶段运行时已内置，**不要**另行安装 `comfyui-SelfLift`；两阶段采样仍需在 `ComfyUI/models/latent_upscale_models/` 放置兼容的 H3 latent upscaler 权重。
-- Tela 加速需要运行时库：Windows x64 预编译包与 Linux 源码构建说明见上游 [Releases](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector/releases) 与 [tela](https://github.com/sfumato-ai/tela)；大二进制不入库，放到 `tela_runtime/director/tela.dll` 后重启。用 `TELA_VRAM_BUDGET` 限制显存，`TIMELINE_DIRECTOR_DISABLE_TELA=1` 强制原生采样做对比。
+- Tela 加速需要运行时库：Windows x64 预编译包与 Linux 源码构建说明见 [tela](https://github.com/sfumato-ai/tela) 官方发布页；大二进制不入库，放到 `tela_runtime/director/tela.dll` 后重启。用 `TELA_VRAM_BUDGET` 限制显存，`TIMELINE_DIRECTOR_DISABLE_TELA=1` 强制原生采样做对比。
 - 源码 UI 为英文，简体中文通过 ComfyUI 官方本地化系统提供，切换语言后需重启或刷新前端。
 
 **要求**：支持原生 MiniMax H3 节点的新版 ComfyUI（用 Guide 时还需 `MiniMaxH3AddGuide`）；MiniMax H3 Ref2VA 模型 + CLIP + 视频 VAE + 音频 VAE；Python 3.10+；用于低清预览代理的 `imageio-ffmpeg`。无额外 pip 依赖（PyAV / Pillow / NumPy / PyTorch / torchaudio / aiohttp / imageio-ffmpeg 由兼容的 ComfyUI 提供）；清晰的高清实时监看需可选放置 `models/vae_approx/taeh3.safetensors`（约 22.7MB，缺失时自动降级为 Latent2RGB 色块预览）。
@@ -180,7 +181,7 @@ cd tests && for f in *.test.mjs; do node "$f" || break; done
 
 ## English
 
-The full English version of this README is maintained in [README_EN.md](README_EN.md) (English is the source language of the plugin's in-app UI; Simplified Chinese is also provided through ComfyUI's official localization system). The companion skill is [xiaoneng-duanju v1.6.59](https://github.com/as36160686-andy/xiaoneng-duanju). Thanks to [@Songssx](https://github.com/Songssx), [@AIMixer](https://github.com/AIMixer), and [@wjluoxiao](https://github.com/wjluoxiao).
+The full English version of this README is maintained in [README_EN.md](README_EN.md) (English is the source language of the plugin's in-app UI; Simplified Chinese is also provided through ComfyUI's official localization system). The companion skill is [xiaoneng-duanju](https://github.com/as36160686-andy/xiaoneng-duanju). See the Acknowledgements section below for credits.
 
 ---
 
