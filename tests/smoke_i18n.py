@@ -60,6 +60,16 @@ def main() -> None:
         assert key in en_timeline and key in zh_timeline, f"stage label missing: {key}"
     assert zh_nodes["MiniMaxH3TimelinePlanner"]["display_name"] == "MiniMax H3 导演台"
     assert en_nodes["MiniMaxH3TimelinePlanner"]["display_name"] == "MiniMax H3 Director"
+
+    # New Project button: placed before +Video, clears the whole editor state.
+    assert zh_timeline["newProject"] == "＋ 新建项目"
+    assert en_timeline["newProject"] == "＋ New Project"
+    assert 'data-action="newProject"' in javascript
+    assert 'data-action="newProject"' in javascript.split('data-action="video"')[0], \
+        "New Project button must appear before the +Video button"
+    assert "this.newProject()" in javascript
+    assert "async newProject()" in javascript
+    assert "normalizeState(emptyState())" in javascript
     assert 'brandPlanner: "MiniMax H3 Director"' in javascript
 
     # Segment block label keeps only the drag-to-reorder hint; the redundant

@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This project is released under GPL-3.0.
 
+## [0.10.0] - 2026-12-21
+
+### Added
+
+- **新建项目按钮**: 在顶部工具栏「＋ 视频」前新增「＋ 新建项目」（danger 样式）。点击后弹一次确认，随后把所有编辑器状态重置为全新空状态——清空时间线视频片段、全部参考图片/音频、所有分段窗口与逐段提示词、全局提示词、选区与导出模式；同时清除生成高亮、阶段进度面板和监看预览。确认后静默清理旧分段缓存（`skipConfirm`，不再二次弹窗），避免新任务错误复用旧帧。中英文语言包、前端回退字典与回归断言同步更新。
+
+### Changed
+
+- **新建项目文案固定中文**: 「新建项目」按钮、悬停提示、确认弹窗、取消/完成状态栏统一走中文常量 `TIMELINE_NEW_PROJECT_ZH`，`tr()` 最高优先级读取；即使 ComfyUI 界面语言为英文或语言包未加载，也始终显示中文，避免关键危险操作出现中英混杂。
+- **示例工作流统一为 `0.MiniMax H3导演台.json`**: 删除仓库中原有的 `导演台V9.0.json` 与 `3.导演台V9.0.json`，改用正式改名的唯一工作流 `0.MiniMax H3导演台.json`（8 节点 / 10 连线，导演台节点状态、分段提示词完整）。三份 README 的下载入口与说明同步改指向新文件；旧工作流可从 git 历史与本地备份恢复。
+
 ## [0.9.9] - 2026-12-21
 
 ### Removed

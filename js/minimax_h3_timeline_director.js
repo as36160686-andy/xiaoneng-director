@@ -23,6 +23,9 @@ const TIMELINE_EN = {
   runThisSegment: "Run this segment", selectAllSegments: "Select all", allSegmentsSelected: "All {count} segments selected", allSegmentsCleared: "All {count} segments cleared", noSegmentSelected: "Select at least one segment to run", segmentRunOn: "RUN", segmentRunOff: "SKIP",
   brandPlanner: "MiniMax H3 Director", brandDirector: "MiniMax H3 Timeline Director (Compatibility)",
   addVideo: "＋ Video", addImage: "＋ Image", addAudio: "＋ Audio", splitAtPlayhead: "✂ Split at Playhead", ready: "Ready",
+  newProject: "＋ New Project", newProjectHint: "Clear the timeline, all assets, and prompts to start a fresh task (cannot be undone).",
+  newProjectConfirm: "Start a new project? This clears the timeline, all videos/images/audio, every segment and prompt, and removes cached segment files. This cannot be undone.",
+  newProjectCancelled: "New project cancelled", newProjectDone: "New project created — timeline, assets and prompts cleared",
   presetLoaded: "Loaded preset: {name}",
   clearCache: "Clear cache",
   clearCacheConfirm: "Found {count} segment cache files ({size}). Clear all of them? After clearing, run ALL segments once (select all) to rebuild caches — until then, unchecked segments have no cache to fill from.",
@@ -77,7 +80,16 @@ const TIMELINE_EN = {
   noVideoTrack: "The uploaded file contains no video track", noAudioTrack: "The uploaded file contains no audio track", addedFile: "Added {name}", failed: "Failed: {error}",
 };
 
-let timelineMessages = { ...TIMELINE_EN };
+// New Project labels are pinned to Chinese: users asked for the button and its
+// confirmation dialog to stay Chinese regardless of the ComfyUI UI language.
+const TIMELINE_NEW_PROJECT_ZH = {
+  newProject: "＋ 新建项目",
+  newProjectHint: "清空时间线、所有素材和提示词，相当于新建一个任务（不可撤销）。",
+  newProjectConfirm: "确定新建项目吗？这将清空时间线、全部视频/图片/音频、所有分段与提示词，并清理已生成的分段缓存。此操作不可撤销。",
+  newProjectCancelled: "已取消新建项目",
+  newProjectDone: "已新建项目：时间线、素材和提示词已清空",
+};
+let timelineMessages = { ...TIMELINE_EN, ...TIMELINE_NEW_PROJECT_ZH };
 let timelineLocalePromise;
 const activeLocale = () => {
   const raw = app.ui?.settings?.getSettingValue?.("Comfy.Locale") || app.ui?.settings?.getSettingValue?.("Comfy.Locale.Language") || navigator.language || "en";
@@ -90,13 +102,13 @@ async function ensureTimelineLocale() {
       if (!response.ok) return;
       const translations = await response.json();
       const messages = translations?.[activeLocale()]?.MiniMaxH3TimelineDirector?.timeline;
-      if (messages && typeof messages === "object") timelineMessages = { ...TIMELINE_EN, ...messages };
+      if (messages && typeof messages === "object") timelineMessages = { ...TIMELINE_EN, ...messages, ...TIMELINE_NEW_PROJECT_ZH };
     } catch (error) { console.warn("[MiniMaxH3TimelineDirector] Unable to load localization", error); }
   })();
   return timelineLocalePromise;
 }
 function tr(key, values = {}) {
-  const message = timelineMessages[key] ?? TIMELINE_EN[key] ?? key;
+  const message = TIMELINE_NEW_PROJECT_ZH[key] ?? timelineMessages[key] ?? TIMELINE_EN[key] ?? key;
   return String(message).replace(/\{(\w+)\}/g, (_, name) => values[name] ?? `{${name}}`);
 }
 
@@ -694,6 +706,7 @@ class TimelineDirectorUI {
     this.root.innerHTML = `
       <div class="m3td-head">
         <span class="m3td-brand">${esc(this.brand)}</span>
+        <button class="m3td-btn danger" data-action="newProject" title="${esc(tr("newProjectHint"))}">${esc(tr("newProject"))}</button>
         <button class="m3td-btn" data-action="video">${esc(tr("addVideo"))}</button>
         <button class="m3td-btn" data-action="image">${esc(tr("addImage"))}</button>
         <button class="m3td-btn" data-action="audio">${esc(tr("addAudio"))}</button>
@@ -779,6 +792,8 @@ class TimelineDirectorUI {
       this.globalPromptInput.oninput=()=>{this.state.globalPrompt=this.globalPromptInput.value;this.sync();this.renderGlobalPromptState();};
       for(const event of ["pointerdown","keydown","keyup"])this.globalPromptInput.addEventListener(event,e=>e.stopPropagation());
     }
+    const newProjectButton=this.root.querySelector('[data-action="newProject"]');
+    if(newProjectButton)newProjectButton.onclick=()=>this.newProject();
     this.root.querySelector('[data-action="video"]').onclick = () => this.root.querySelector('[data-upload="video"]').click();
     this.root.querySelector('[data-action="image"]').onclick = () => this.root.querySelector('[data-upload="image"]').click();
     this.root.querySelector('[data-action="audio"]').onclick = () => this.root.querySelector('[data-upload="audio"]').click();
@@ -2085,6 +2100,39 @@ class TimelineDirectorUI {
     this.setStatus(tr("presetLoaded",{name:payload.name||"preset"}));
   }
 
+  // Start a fresh task: reset every piece of editor state back to emptyState
+  // (timeline clips, images, audios, all segment windows/prompts, global prompt,
+  // selection, export mode), clear the generation/preview overlays, persist to
+  // the widget and re-render. Old segment caches are cleared best-effort so a
+  // new task cannot reuse stale generated frames.
+  async newProject() {
+    if(!window.confirm(tr("newProjectConfirm"))){this.setStatus(tr("newProjectCancelled"));return;}
+    try{this.previewVideo?.pause();}catch(_){}
+    // Fresh state object, normalized exactly like a brand-new node. Reset all
+    // selection-dependent UI state first (mirrors applyPresetPayload) so any
+    // async preview refresh triggered by clearGenPreview reads the empty state.
+    this.state = normalizeState(emptyState());
+    this.activeSegment = 0;
+    this.segmentCountDraft = this.state.segmentConfig.count;
+    this.selectedId = null;
+    this.playhead = this.state.selection.start;
+    this.previewClipId = null;
+    for(const widget of this.node.widgets||[]){
+      if(widget.name==="generation_seconds"){
+        this._syncingGeneration=true;
+        widget.value=this.state.selection.duration;
+        try{widget.callback?.(widget.value);}finally{this._syncingGeneration=false;}
+      }
+    }
+    this.clearGenProgress();
+    this.clearGenPreview();
+    this.sync(false);
+    this.render();
+    this.setStatus(tr("newProjectDone"),1);
+    // Best-effort cache cleanup: a fresh task must not reuse stale segment frames.
+    try{await this.clearSegmentCache({quiet:true,skipConfirm:true});}catch(_){}
+  }
+
   async exportDirectorPack() {
     if(this.uploading){this.setStatus(tr("uploadBusy"));return;}
     this.uploading=true;
@@ -2176,7 +2224,9 @@ class TimelineDirectorUI {
         return {deleted:0,freed:0,noCache:true};
       }
       const message=options.confirmMessage||tr("clearCacheConfirm",{count:stats.count,size});
-      if(!window.confirm(message)){
+      // skipConfirm: caller already obtained consent (e.g. New Project clears
+      // caches as part of its own confirmed reset) — do not prompt twice.
+      if(!options.skipConfirm&&!window.confirm(message)){
         if(!options.silentCancel&&!options.quiet)this.setStatus(tr("clearCacheCancelled"));
         return false;
       }
@@ -2194,7 +2244,7 @@ class TimelineDirectorUI {
       return {...result,note};
     }catch(error){
       console.error("[MiniMaxH3TimelineDirector] Cache clear failed",error);
-      this.setStatus(tr("clearCacheFailed",{error:error.message}),0);
+      if(!options.quiet)this.setStatus(tr("clearCacheFailed",{error:error.message}),0);
       return false;
     }finally{this.clearingCache=false;setTimeout(()=>{this.progress.style.width="0";},800);}
   }

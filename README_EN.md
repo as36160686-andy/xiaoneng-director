@@ -4,20 +4,21 @@
 
 A ComfyUI custom node pack that concentrates reference videos, paired source audio, fixed guides and standalone images / audio onto one editable timeline, driving MiniMax H3 to generate segmented videos from a single shot to any length — with **selective run + cache composition**, A/V sync, per-segment progress and low-resolution preview.
 
-- Current version: **0.9.9 (V9.0)**, released 2026-12-21. Full history in [CHANGELOG.md](CHANGELOG.md).
+- Current version: **0.10.0 (V9.0)**, released 2026-12-21. Full history in [CHANGELOG.md](CHANGELOG.md).
 - Companion skill: [xiaoneng-duanju v1.6.59](https://github.com/as36160686-andy/xiaoneng-duanju) — turns a script into eight prompt sets plus a `.mmxpack.zip` director pack that imports into this director.
 - Upstream / reference projects: [Songssx/ComfyUI-MiniMaxH3-TimelineDirector](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector) and [AIMixer/ComfyUI_MiniMaxH3_Director](https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director). This repository is a locally modified branch of the former, focused on selective-run semantics, A/V sync and observability; timeline segment management, by-slot material merge and drag-reorder semantics are based on the latter (AI Mixer).
 
 ---
 
-## Recent Changes (v0.9.4 → v0.9.9, 2026-12-21)
+## Recent Changes (v0.9.4 → v0.10.0, 2026-12-21)
 
+- **New Project**: the `＋ New Project` button in the top toolbar resets the director to a brand-new empty state in one click — clears the timeline, all video/image/audio assets, every segment and prompt, and silently clears stale segment caches. Equivalent to starting a new task (with a confirmation guard).
 - **Node cleanup and rename**: `MiniMax H3 Material Planner` is now **MiniMax H3 Director**. Removed the unused `Prompt Index` input and `Material Plan` output; the node now exposes a single **Segment Plan** output (slot 0) wired to the Finite Segment Sampler. Stale `Import Preset` slots in old workflows were also cleaned up.
 - **Generation stage progress**: a stage panel in the low-res monitor shows ① model load ② low-res sampling (N/6 steps) ③ high-res sampling (N/2 steps) ④ VAE decode, with the active stage pulsing and completed stages checked. Steps are broadcast from the sampler in real time; WebSocket failures never affect output. The panel is left-aligned with the text, and the "No video is available for preview" hint plus the Play preview button were removed.
 - **Timeline interaction**: segment labels shortened to `Segment N · drag body to reorder`; the matching lower segment tab pulses during generation; export mode and select-all sit together on the left; a top-toolbar button inserts a segment before the selected one.
 - **Segment guidance**: per-segment guide frames support `1/5/22/39/56`, with Chinese labels "引导帧数 / 开启·关闭全局引导", aligned with the `xiaoneng-duanju` skill pack contract.
 - **Companion skill**: `xiaoneng-duanju` updated to v1.6.67 with the five guide-frame tiers and four-field director pack contract.
-- Workflows: `导演台V9.0.json` (repo example) and the newly added `3.导演台V9.0.json` (in-use version with complete segment prompts) are both synced to the new node definition.
+- Workflow: renamed to `0.MiniMax H3导演台.json` (the repo's single workflow, with complete segment prompts), synced to the new node definition; the old `导演台V9.0.json` and `3.导演台V9.0.json` have been removed from the repo.
 
 > Backend node-definition and sampler changes require a **ComfyUI restart**; frontend-only changes take effect after a hard refresh. See [CHANGELOG.md](CHANGELOG.md) for the full itemized history.
 
@@ -92,7 +93,7 @@ Internal nodes (cache read/write, audio restore / fill, VRAM cleanup, progress, 
 
 One workflow under `example_workflows/`:
 
-- **Director V9.0** (`导演台V9.0.json`) — the director workflow actually used by this repository: a MiniMax H3 Timeline Planner entry chained with long-video super-resolution, batch merge and VRAM cleanup. Import into ComfyUI and run.
+- **0.MiniMax H3 Director** (`0.MiniMax H3导演台.json`) — the single director workflow of this repository: a MiniMax H3 Timeline Planner entry chained with H3 sampling subgraphs and XB_VRAM_Cleanup, output via XB_SaveVideo. Import into ComfyUI and run.
 
 ---
 

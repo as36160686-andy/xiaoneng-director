@@ -2,20 +2,21 @@
 
 简体中文 · [English](README_EN.md)
 
-- 当前版本：**0.9.9（V9.0）**，发布日期 2026-12-21，完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+- 当前版本：**0.10.0（V9.0）**，发布日期 2026-12-21，完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 
-## 最近改动（v0.9.4 → v0.9.9，2026-12-21）
+## 最近改动（v0.9.4 → v0.10.0，2026-12-21）
 
+- **新建项目**：顶部工具栏「＋ 新建项目」一键把导演台恢复到全新空状态——清空时间线、所有视频/图片/音频素材、全部分段与提示词，并静默清理旧分段缓存，相当于开始一个新任务（带防误触确认）。
 - **节点精简与改名**：`MiniMax H3 素材规划台` 更名为 **MiniMax H3 导演台**；删除无人连接的「提示词序号」输入与「素材规划」输出，现在只保留一个 **分段规划** 输出直连有限分段采样（slot 0）。旧工作流里的「导入预设」僵尸槽位也已清理。
 - **生成阶段进度**：低清视频监看区新增「生成阶段进度」面板，依次显示①模型加载 ②低清采样（N/6 步）③高清采样（N/2 步）④VAE 解码，当前阶段圆点闪烁、完成打勾；步数为采样器真实广播，WebSocket 异常绝不影响成片。面板已靠左与文字对齐，并去掉了「当前没有可预览的视频」提示文字和「播放预览」按钮。
 - **时间线交互**：段落块文字精简为「第 N 段 · 拖动块身排序」；运行时下方段落按钮同步闪烁；导出方式与全选分段靠左相邻；支持顶部工具栏「在选中段前插入」。
 - **段间引导**：单段引导帧数支持 `1/5/22/39/56` 五档，控件中文化为「引导帧数」「开启/关闭全局引导」，与 `xiaoneng-duanju` skill 导包契约对齐。
 - **配套 skill**：`xiaoneng-duanju` 升至 v1.6.67，同步五档引导帧与导演包四字段契约。
-- 工作流：`导演台V9.0.json`（仓库示例）与新增的 `3.导演台V9.0.json`（实际使用版，分段提示词完整）均已同步到新节点定义。
+- 工作流：正式改名为 `0.MiniMax H3导演台.json`（仓库唯一示例，分段提示词完整），已同步到新节点定义；旧 `导演台V9.0.json`、`3.导演台V9.0.json` 已从仓库移除。
 
 > 后端节点定义与采样器改动需**重启 ComfyUI** 生效；纯前端调整硬刷新界面即可。
 
-首选入口是 [**导演台V9.0 工作流**](example_workflows/导演台V9.0.json)：
+首选入口是 [**0.MiniMax H3导演台 工作流**](example_workflows/0.MiniMax H3导演台.json)：
 本仓库实际在用的导演台工作流，以 MiniMax H3 Timeline Planner 为入口，串联超分、批量合并与显存清理，导入 ComfyUI 后即可运行。
 
 ## 核心能力：轻量级无限时长视频生成
@@ -28,7 +29,7 @@
 长视频数字人可将独立音频设为**原音锁定**。插件会按时间线切分原始波形，并通过原生 AV Latent
 的 mask/sigma 路径逐段注入，让人物口型继续受音频驱动，同时最终成片完整保留上传的原始音频，不重新生成或改写声音。
 
-[下载导演台V9.0工作流](example_workflows/导演台V9.0.json) ·
+[下载 0.MiniMax H3导演台工作流](example_workflows/0.MiniMax H3导演台.json) ·
 [使用说明](docs/FINITE_SEGMENT_EXPANSION_CN.md) ·
 [分段提示词 Agent 规范](docs/MiniMax_H3_循环分段提示词_Agent规范.md)
 
@@ -57,7 +58,7 @@
 
 插件现已在内部采样链路中原生支持 [Tela](https://github.com/sfumato-ai/tela) 加速引擎：
 
-- **零工作流改动**：用户无需更换节点、重新连线或修改工作流，导演台V9.0 工作流即可原样使用。
+- **零工作流改动**：用户无需更换节点、重新连线或修改工作流，0.MiniMax H3导演台 工作流即可原样使用。
 - **完整覆盖一采与 SelfLift 二采**：同时支持普通一采与 SelfLift 两阶段采样（例如总 8 步、`6 步低清 + Latent 放大 + 2 步高清`），完整保留分段 Drift-Control 动态前缀遮罩、Soft AV 音频续接以及原音锁定语义。
 - **LoRA 原生透传与专用加载节点**：
   - 新增 **MiniMax H3 加载 LoRA**（`MiniMaxH3LoraLoader`）节点：支持 `auto`（默认推荐，自动区分纯低秩 LoRA 与 Acc-8Step/pi-H3 加速 LoRA 并在 `branch`/`fold` 间切换）、`branch`（在线旁路）、`fold`（合并权重）、`ref`（仅参考 token）四种 Tela 模式，可串联多个节点叠加多个 LoRA，并同步保留 ComfyUI 原生回退兼容性。
@@ -158,7 +159,7 @@
 直接连接 `SaveVideo`。该节点不会构造整条 RGB 帧张量：每段解码完成后立即编码为临时 MP4，释放帧内存，
 最后在编码层合并。分段临时文件会在合并后删除，最终临时文件在 VIDEO 对象释放时清理；超过 24 小时的
 异常遗留目录也会在下次运行时自动清理。可直接打开
-[导演台V9.0工作流](example_workflows/导演台V9.0.json)。
+[0.MiniMax H3导演台工作流](example_workflows/0.MiniMax H3导演台.json)。
 
 ### 导演包导入导出
 
@@ -220,11 +221,11 @@ git clone https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector.git
 
 `example_workflows/` 下提供一个工作流：
 
-### 导演台V9.0
+### 0.MiniMax H3导演台
 
-[下载工作流](example_workflows/导演台V9.0.json)
+[下载工作流](example_workflows/0.MiniMax H3导演台.json)
 
-本仓库实际在用的导演台工作流：以 **MiniMax H3 Timeline Planner** 为入口，串联 **XB_LongVideoVSRUpscale** 超分、**XB_BatchVideoMerge** 批量合并与 **XB_VRAM_Cleanup** 显存清理，最终由 `XB_SaveVideo` 输出。导入 ComfyUI 后即可运行。
+本仓库唯一在用的导演台工作流：以 **MiniMax H3 Timeline Planner** 为入口，串联 **XB_VRAM_Cleanup** 显存清理，最终由 `XB_SaveVideo` 输出（另含低清代理与声音提醒辅助节点）。导入 ComfyUI 后即可运行。
 
 ## 基本使用方法
 

@@ -78,4 +78,22 @@ assert(jsSrc.includes('this.setGenStage({stage: "done"'), 'finish must mark the 
 assert(zhLoc.includes('"genStageTitle": "生成阶段进度"'), 'Chinese locale must carry the stage panel title');
 assert(enLoc.includes('"genStageTitle": "Generation progress"'), 'English locale must carry the stage panel title');
 
+// --- New Project: one-click full editor reset (timeline / assets / prompts) ---
+assert(jsSrc.includes('data-action="newProject"'), 'New Project button must exist');
+assert(jsSrc.indexOf('data-action="newProject"') < jsSrc.indexOf('data-action="video"'),
+  'New Project button must sit before the +Video button');
+assert(jsSrc.includes('async newProject()'), 'UI must expose newProject()');
+assert(jsSrc.includes('window.confirm(tr("newProjectConfirm"))'),
+  'New Project must ask for confirmation before wiping state');
+assert(jsSrc.includes('this.state = normalizeState(emptyState())'),
+  'New Project must reset to a fresh empty state');
+assert(jsSrc.includes('this.clearGenPreview()') && jsSrc.includes('this.clearGenProgress()'),
+  'New Project must clear generation overlays');
+assert(jsSrc.includes('clearSegmentCache({quiet:true,skipConfirm:true})'),
+  'New Project must silently clear stale caches (no second prompt)');
+assert(jsSrc.includes('!options.skipConfirm&&!window.confirm(message)'),
+  'clearSegmentCache must support skipConfirm for the New Project flow');
+assert(zhLoc.includes('"newProject": "＋ 新建项目"') && enLoc.includes('"newProject": "＋ New Project"'),
+  'both locales must carry the New Project button label');
+
 console.log('segment_progress.test.mjs: ALL CHECKS PASSED');
