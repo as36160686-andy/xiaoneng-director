@@ -180,6 +180,42 @@ function workbenchCss() {
       #xnd-shell .m3td-col.left, #xnd-shell .m3td-col.center, #xnd-shell .m3td-col.right {
         flex:1 1 100%; width:100%; min-width:0; }
     }
+
+    /* 设置按钮与设置面板（模态框） */
+    .xnd-settings-btn { border-color:#3f5a8a; background:#1d2c47; }
+    .xnd-settings-btn:hover { background:#27395c; border-color:#5579b3; }
+    .xnd-settings { position:fixed; inset:0; z-index:1200; display:flex; align-items:center; justify-content:center; }
+    .xnd-settings[hidden] { display:none; }
+    .xnd-settings-backdrop { position:absolute; inset:0; background:rgba(4,7,12,.66); backdrop-filter:blur(2px); }
+    .xnd-settings-panel { position:relative; display:flex; flex-direction:column; width:min(640px,92vw); max-height:min(84vh,760px);
+      background:#12161f; border:1px solid #2b3345; border-radius:14px; box-shadow:0 24px 70px rgba(0,0,0,.55);
+      color:#e9eef8; font:12px/1.45 Inter,"Segoe UI","Microsoft YaHei",Arial,sans-serif; }
+    .xnd-settings-head { display:flex; align-items:center; justify-content:space-between; padding:12px 16px;
+      border-bottom:1px solid #242c3d; background:linear-gradient(180deg,#1c2333,#161c29); border-radius:14px 14px 0 0; }
+    .xnd-settings-head b { font-size:14px; letter-spacing:.5px; }
+    .xnd-settings-close { width:28px; height:28px; border-radius:7px; border:1px solid #3b4558; background:#232b3a;
+      color:#c9d3e6; font-size:16px; line-height:1; cursor:pointer; }
+    .xnd-settings-close:hover { background:#32405a; }
+    .xnd-settings-body { overflow:auto; padding:6px 16px 12px; scrollbar-color:#3a4560 transparent; scrollbar-width:thin; }
+    .xnd-set-group { padding:10px 0 12px; border-bottom:1px solid #222a3a; }
+    .xnd-set-group:last-child { border-bottom:0; }
+    .xnd-set-group h4 { margin:0 0 8px; font-size:12px; font-weight:700; color:#8fd8d0; letter-spacing:.6px; }
+    .xnd-set-field { display:flex; align-items:center; gap:8px; margin:6px 0; color:#aab4c8; }
+    .xnd-set-field > span { flex:0 0 96px; text-align:right; font-size:12px; }
+    .xnd-set-field input[type="text"], .xnd-set-field input[type="password"], .xnd-set-field input[type="number"],
+    .xnd-set-field select { flex:1 1 auto; min-width:0; height:28px; padding:0 8px; color:#e9eef8; background:#0d1118;
+      border:1px solid #333d50; border-radius:6px; outline:none; font:inherit; }
+    .xnd-set-field input:focus, .xnd-set-field select:focus { border-color:#4fe0d8; }
+    .xnd-set-check { justify-content:flex-end; }
+    .xnd-set-check input { width:16px; height:16px; accent-color:#4fe0d8; }
+    .xnd-set-check > span { flex:0 1 auto; text-align:left; }
+    .xnd-set-actions { display:flex; align-items:center; gap:10px; margin-top:8px; }
+    .xnd-agent-result { font-size:11px; color:#8e9bb3; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:360px; }
+    .xnd-agent-result.ok { color:#5fd6a4; }
+    .xnd-agent-result.err { color:#f08a94; }
+    .xnd-settings-foot { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 16px;
+      border-top:1px solid #242c3d; background:#141926; border-radius:0 0 14px 14px; }
+    .xnd-settings-hint { font-size:11px; color:#7f8aa0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   `;
 }
 
@@ -206,16 +242,15 @@ function buildShell() {
       <div class="xnd-spacer"></div>
       <span class="xnd-pill on" data-role="conn"><i></i><span class="xnd-pill-text">${t("引擎已连接", "Engine connected")}</span></span>
       <span class="xnd-pill" data-role="queue"><i></i><span class="xnd-pill-text">${t("队列空闲", "Queue idle")}</span></span>
-      <button class="xnd-btn" type="button" data-action="comfy" title="${t("回到 ComfyUI 完整界面（当前工作流会保留）", "Open the full ComfyUI interface (the workflow is kept)")}">${t("打开 ComfyUI", "Open ComfyUI")}</button>
+      <button class="xnd-btn xnd-settings-btn" type="button" data-action="settings" title="${t("模型、种子、生成控制、预览与保存路径等全部设置", "Models, seed, generation control, preview and output settings")}">${t("设置", "Settings")}</button>
     </header>
     <main class="xnd-main" data-role="main">
       <div class="xnd-wait"><div class="xnd-spin"></div><span data-role="wait">${t("正在载入导演台…", "Loading the director…")}</span></div>
     </main>
   `;
   document.body.appendChild(shell);
-  shell.querySelector('[data-action="comfy"]').addEventListener("click", () => {
-    try { sessionStorage.removeItem("xnd.standalone"); } catch (_) {}
-    location.href = "/";
+  shell.querySelector('[data-action="settings"]').addEventListener("click", () => {
+    openSettings();
   });
   bindStatus(shell);
   return shell;
@@ -249,6 +284,337 @@ function bindStatus(shell) {
     setConn(false, t("引擎连接已断开", "Engine disconnected"));
   });
   paintQueue();
+}
+
+// ── 设置面板（替代「打开 ComfyUI」）─────────────────────────────────────
+// 顶栏「设置」按钮打开一个模态框，集中管理导演台节点的全部生成参数：
+// 模型加载路径、种子、生成控制、低清预览、预览间隔、段间清理显存、视频保存
+// 路径，外加 Agent API 接口。所有修改直接写回节点控件（widget.value +
+// widget.callback），因此会随工作流一起序列化保存。
+
+const SETTINGS_MODAL_ID = "xnd-settings-modal";
+const AGENT_STORE_KEY = "xnd.agentApi";
+
+// 每个字段对应导演台节点上的一个控件（widget.name）。kind 决定读取/写回方式：
+//   combo/controlmode → 下拉；number → 数字输入；bool → 开关；text → 文本。
+const SETTINGS_SECTIONS = [
+  {
+    title: "模型加载路径",
+    fields: [
+      { name: "unet_name", kind: "combo", label: "扩散模型" },
+      { name: "clip_name", kind: "combo", label: "文本编码器" },
+      { name: "video_vae_name", kind: "combo", label: "视频 VAE" },
+      { name: "audio_vae_name", kind: "combo", label: "音频 VAE" },
+    ],
+  },
+  {
+    title: "种子",
+    fields: [
+      { name: "seed", kind: "number", label: "种子", min: 0, max: 4294967295 },
+      { name: "control_after_generate", kind: "controlmode", label: "生成后" },
+    ],
+  },
+  {
+    title: "生成控制",
+    fields: [
+      { name: "sampler_name", kind: "combo", label: "采样器" },
+      { name: "scheduler", kind: "combo", label: "调度器" },
+      { name: "steps", kind: "number", label: "采样步数", min: 1, max: 10000 },
+      { name: "denoise", kind: "number", label: "去噪强度", min: 0, max: 1, step: 0.01 },
+    ],
+  },
+  {
+    title: "低清预览",
+    fields: [
+      { name: "live_preview", kind: "bool", label: "低清实时预览" },
+      { name: "live_preview_every", kind: "number", label: "预览间隔(步)", min: 1, max: 1000 },
+    ],
+  },
+  {
+    title: "段间清理显存",
+    fields: [
+      { name: "segment_cleanup", kind: "combo", label: "段间显存清理" },
+    ],
+  },
+  {
+    title: "视频保存路径",
+    fields: [
+      { name: "filename_prefix", kind: "text", label: "保存前缀" },
+    ],
+  },
+];
+
+const CONTROL_MODE_LABELS = {
+  fixed: "固定", randomize: "随机", increment: "递增", decrement: "递减", "increment-wrap": "递增(循环)",
+};
+
+function esc(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]
+  ));
+}
+
+/** 按控件名在节点上查找 widget（找不到返回 null）。 */
+function settingsWidget(node, name) {
+  return (node?.widgets || []).find((widget) => widget && widget.name === name) || null;
+}
+
+/** 把 combo 控件的 options.values 转成 {value,label} 选项列表。 */
+function comboChoices(widget) {
+  const values = widget?.options?.values;
+  if (!Array.isArray(values)) return [];
+  return values
+    .map((value) => {
+      if (value == null) return null;
+      if (typeof value === "object") {
+        const val = value.value != null ? String(value.value) : value.text != null ? String(value.text) : "";
+        return { value: val, label: value.text != null ? String(value.text) : val };
+      }
+      return { value: String(value), label: String(value) };
+    })
+    .filter(Boolean);
+}
+
+/** control_after_generate 的可选模式（固定中文标签）。 */
+function controlModeChoices(widget) {
+  const values = Array.isArray(widget?.options?.values) ? widget.options.values : ["fixed", "randomize", "increment", "decrement"];
+  return values.map((value) => ({ value: String(value), label: CONTROL_MODE_LABELS[String(value)] || String(value) }));
+}
+
+function fillSelect(select, choices, selected) {
+  select.innerHTML = "";
+  for (const choice of choices) {
+    const option = document.createElement("option");
+    option.value = choice.value;
+    option.textContent = choice.label;
+    if (choice.value === selected) option.selected = true;
+    select.appendChild(option);
+  }
+  // 当前值不在选项里（例如工作流带了已删除的模型文件名）时，补一个选中项。
+  if (selected && !choices.some((choice) => choice.value === selected)) {
+    const option = document.createElement("option");
+    option.value = selected;
+    option.textContent = selected;
+    option.selected = true;
+    select.appendChild(option);
+  }
+}
+
+function agentApiHtml() {
+  return `
+    <section class="xnd-set-group">
+      <h4>Agent API</h4>
+      <label class="xnd-set-field"><span>接口地址</span><input type="text" data-agent="baseUrl" placeholder="https://api.example.com/v1/chat"></label>
+      <label class="xnd-set-field"><span>API 密钥</span><input type="password" data-agent="apiKey" placeholder="选填"></label>
+      <div class="xnd-set-actions">
+        <button class="xnd-btn" type="button" data-action="agent-test">${t("测试调用", "Test")}</button>
+        <span class="xnd-agent-result" data-role="agent-result"></span>
+      </div>
+    </section>`;
+}
+
+function renderSettingsField(field) {
+  const { name, kind, label } = field;
+  if (kind === "combo" || kind === "controlmode") {
+    return `<label class="xnd-set-field"><span>${esc(label)}</span><select data-set="${esc(name)}" data-kind="${esc(kind)}"></select></label>`;
+  }
+  if (kind === "bool") {
+    return `<label class="xnd-set-field xnd-set-check"><input type="checkbox" data-set="${esc(name)}" data-kind="bool"><span>${esc(label)}</span></label>`;
+  }
+  if (kind === "number") {
+    const min = field.min != null ? ` min="${field.min}"` : "";
+    const max = field.max != null ? ` max="${field.max}"` : "";
+    const step = field.step != null ? ` step="${field.step}"` : "";
+    return `<label class="xnd-set-field"><span>${esc(label)}</span><input type="number" data-set="${esc(name)}" data-kind="number"${min}${max}${step}></label>`;
+  }
+  return `<label class="xnd-set-field"><span>${esc(label)}</span><input type="text" data-set="${esc(name)}" data-kind="text"></label>`;
+}
+
+/** 构建（或复用）设置模态框。首次打开时惰性创建。 */
+function buildSettingsModal() {
+  const existing = document.getElementById(SETTINGS_MODAL_ID);
+  if (existing) return existing;
+  const modal = document.createElement("div");
+  modal.id = SETTINGS_MODAL_ID;
+  modal.className = "xnd-settings";
+  modal.hidden = true;
+  let sectionsHtml = "";
+  for (const section of SETTINGS_SECTIONS) {
+    let fieldsHtml = "";
+    for (const field of section.fields) fieldsHtml += renderSettingsField(field);
+    sectionsHtml += `<section class="xnd-set-group"><h4>${esc(section.title)}</h4>${fieldsHtml}</section>`;
+  }
+  modal.innerHTML = `
+    <div class="xnd-settings-backdrop" data-action="settings-close"></div>
+    <div class="xnd-settings-panel" role="dialog" aria-modal="true" aria-label="${t("设置", "Settings")}">
+      <div class="xnd-settings-head">
+        <b>${t("设置", "Settings")}</b>
+        <button class="xnd-settings-close" type="button" data-action="settings-close" title="${t("关闭", "Close")}">×</button>
+      </div>
+      <div class="xnd-settings-body">${sectionsHtml}${agentApiHtml()}</div>
+      <div class="xnd-settings-foot">
+        <span class="xnd-settings-hint" data-role="settings-hint">${t("修改即时写入导演台节点，并随工作流保存。", "Changes apply to the director node and are saved with the workflow.")}</span>
+        <button class="xnd-btn" type="button" data-action="settings-close">${t("完成", "Done")}</button>
+      </div>
+    </div>`;
+  document.body.appendChild(modal);
+  modal.addEventListener("click", (event) => {
+    if (event.target.closest("[data-action='settings-close']")) { closeSettings(); return; }
+    if (event.target.closest("[data-action='agent-test']")) { testAgentApi(); }
+  });
+  modal.querySelectorAll("[data-set]").forEach((input) => {
+    input.addEventListener("change", () => applySettingsField(input));
+  });
+  modal.querySelectorAll("[data-agent]").forEach((input) => {
+    input.addEventListener("change", () => {
+      saveAgentApi({
+        baseUrl: modal.querySelector('[data-agent="baseUrl"]').value.trim(),
+        apiKey: modal.querySelector('[data-agent="apiKey"]').value.trim(),
+      });
+    });
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && modal && !modal.hidden) closeSettings();
+  });
+  return modal;
+}
+
+/** 打开设置时，把节点当前值回填到各个控件。 */
+function refreshSettings() {
+  const modal = document.getElementById(SETTINGS_MODAL_ID);
+  if (!modal) return;
+  const node = findDirectorNode() || ensureDirectorNode();
+  const hint = modal.querySelector('[data-role="settings-hint"]');
+  if (!node) {
+    if (hint) hint.textContent = t("导演台节点尚未载入，请稍候再打开设置。", "The director node is not loaded yet.");
+    return;
+  }
+  if (hint) hint.textContent = t("修改即时写入导演台节点，并随工作流保存。", "Changes apply to the director node and are saved with the workflow.");
+  for (const section of SETTINGS_SECTIONS) {
+    for (const field of section.fields) {
+      const input = modal.querySelector(`[data-set="${field.name}"]`);
+      if (!input) continue;
+      const widget = settingsWidget(node, field.name);
+      const wrap = input.closest(".xnd-set-field");
+      if (!widget) { if (wrap) wrap.style.opacity = "0.4"; continue; }
+      if (wrap) wrap.style.opacity = "";
+      if (field.kind === "combo") fillSelect(input, comboChoices(widget), String(widget.value ?? ""));
+      else if (field.kind === "controlmode") fillSelect(input, controlModeChoices(widget), String(widget.value ?? "randomize"));
+      else if (field.kind === "bool") input.checked = widget.value === true;
+      else if (field.kind === "number") input.value = String(widget.value ?? 0);
+      else input.value = String(widget.value ?? "");
+    }
+  }
+  refreshAgentApi();
+}
+
+/** 把单个控件的值写回节点（与面板 _setWidgetValue 相同的写入路径）。 */
+function applySettingsField(input) {
+  const node = findDirectorNode() || ensureDirectorNode();
+  if (!node) return;
+  const name = input.dataset.set;
+  const kind = input.dataset.kind;
+  const widget = settingsWidget(node, name);
+  if (!widget) return;
+  let value;
+  if (kind === "bool") {
+    value = input.checked === true;
+  } else if (kind === "number") {
+    const parsed = Number(input.value);
+    value = Number.isFinite(parsed) ? parsed : Number(widget.value);
+    const min = widget.options?.min, max = widget.options?.max;
+    if (Number.isFinite(min)) value = Math.max(min, value);
+    if (Number.isFinite(max)) value = Math.min(max, value);
+    input.value = String(value);
+  } else {
+    value = input.value;
+  }
+  widget.value = value;
+  try { widget.callback?.(value); } catch (_) { /* ignore */ }
+  node.setDirtyCanvas?.(true, true);
+  // control_after_generate 控件 serialize:false，不会随工作流保存；
+  // 这里把它记到 node.properties 里，重新载入后自动恢复。
+  if (name === "control_after_generate") {
+    node.properties ||= {};
+    node.properties.xndControlAfterGenerate = value;
+  }
+}
+
+/** 节点载入后，恢复上次保存的 control_after_generate 模式。 */
+function applyPersistedControlMode(node) {
+  try {
+    const mode = node?.properties?.xndControlAfterGenerate;
+    if (!mode) return;
+    const widget = settingsWidget(node, "control_after_generate");
+    if (widget && widget.value !== mode) {
+      widget.value = mode;
+      widget.callback?.(mode);
+    }
+  } catch (_) { /* ignore */ }
+}
+
+// ── Agent API（接口地址 + 密钥，保存在浏览器本地）──────────────────────
+function loadAgentApi() {
+  try { return JSON.parse(localStorage.getItem(AGENT_STORE_KEY) || "{}") || {}; } catch (_) { return {}; }
+}
+function saveAgentApi(data) {
+  try { localStorage.setItem(AGENT_STORE_KEY, JSON.stringify(data || {})); } catch (_) { /* ignore */ }
+}
+function refreshAgentApi() {
+  const modal = document.getElementById(SETTINGS_MODAL_ID);
+  if (!modal) return;
+  const saved = loadAgentApi();
+  const base = modal.querySelector('[data-agent="baseUrl"]');
+  const key = modal.querySelector('[data-agent="apiKey"]');
+  if (base) base.value = saved.baseUrl || "";
+  if (key) key.value = saved.apiKey || "";
+}
+async function testAgentApi() {
+  const modal = document.getElementById(SETTINGS_MODAL_ID);
+  if (!modal) return;
+  const base = modal.querySelector('[data-agent="baseUrl"]');
+  const key = modal.querySelector('[data-agent="apiKey"]');
+  const result = modal.querySelector('[data-role="agent-result"]');
+  const baseUrl = (base?.value || "").trim();
+  const apiKey = (key?.value || "").trim();
+  saveAgentApi({ baseUrl, apiKey });
+  if (!result) return;
+  if (!baseUrl) {
+    result.textContent = t("请填写接口地址", "Enter an endpoint URL");
+    result.className = "xnd-agent-result err";
+    return;
+  }
+  result.textContent = t("测试中…", "Testing…");
+  result.className = "xnd-agent-result";
+  try {
+    const headers = {};
+    if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    const response = await fetch(baseUrl, { headers, signal: controller.signal });
+    clearTimeout(timer);
+    const text = (await response.text()).slice(0, 100);
+    if (response.ok) {
+      result.textContent = t(`连接成功 · HTTP ${response.status}`, `Connected · HTTP ${response.status}`);
+      result.className = "xnd-agent-result ok";
+    } else {
+      result.textContent = `HTTP ${response.status}${text ? " · " + text : ""}`;
+      result.className = "xnd-agent-result err";
+    }
+  } catch (error) {
+    result.textContent = t("连接失败 · ", "Failed · ") + (error?.message || String(error));
+    result.className = "xnd-agent-result err";
+  }
+}
+
+function openSettings() {
+  const modal = buildSettingsModal();
+  refreshSettings();
+  modal.hidden = false;
+}
+function closeSettings() {
+  const modal = document.getElementById(SETTINGS_MODAL_ID);
+  if (modal) modal.hidden = true;
 }
 
 /** 图里的导演台节点（优先 Planner）。 */
@@ -368,6 +734,7 @@ function mount(ui) {
   releaseHostSizing(main);
   try {
     restructure(ui.root);
+    applyPersistedControlMode(findDirectorNode() || null);
     window.__xndBuild = { ok: true, cols: ui.root.querySelectorAll(":scope > .m3td-col").length };
   } catch (err) {
     window.__xndBuild = { ok: false, error: String(err && err.stack || err) };
@@ -417,4 +784,17 @@ function watchTick() {
 window.__xiaonengDirector = {
   enter: () => { try { sessionStorage.setItem("xnd.standalone", "1"); } catch (_) {} location.reload(); },
   exit: () => { try { sessionStorage.removeItem("xnd.standalone"); } catch (_) {} location.href = "/"; },
+  // 调试：读取导演台节点上设置面板管理的全部控件当前值。
+  getNodeSettings: () => {
+    const node = findDirectorNode();
+    if (!node) return null;
+    const out = {};
+    for (const section of SETTINGS_SECTIONS) {
+      for (const field of section.fields) {
+        const widget = settingsWidget(node, field.name);
+        if (widget) out[field.name] = widget.value;
+      }
+    }
+    return out;
+  },
 };

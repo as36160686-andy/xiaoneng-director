@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This project is released under GPL-3.0.
 
+## [0.17.0] - 2026-12-22
+
+### Added
+
+- **顶栏「打开 ComfyUI」改为「设置」**：独立软件模式不再提供回到完整 ComfyUI 界面的按钮，改为打开一个集中管理全部生成参数的设置面板（模态框）。
+  - **模型加载路径**：扩散模型、文本编码器、视频 VAE、音频 VAE 四个下拉，选项实时读取自节点控件（即后端模型目录），当前值不在列表里时自动补选。
+  - **种子**：种子数值 + 「生成后」控制模式（固定 / 随机 / 递增 / 递减 / 递增循环）。控制模式控件不随工作流序列化，因此额外记入节点 `properties`，重新载入后自动恢复。
+  - **生成控制**：采样器、调度器、采样步数、去噪强度。
+  - **低清预览**：低清实时预览开关 + 预览间隔步数。
+  - **段间清理显存**：auto / off / light / full。
+  - **视频保存路径**：保存前缀（支持 `%date%` / `%节点名.控件名%` 标记展开）。
+  - 所有修改即时写回导演台节点控件（与面板 `_setWidgetValue` 同一写入路径），随工作流一起保存；Esc 或点击遮罩关闭。
+- **Agent API 接口调用**：设置面板新增 Agent API 区块，可填写接口地址与 API 密钥（保存在浏览器本地），并提供「测试调用」按钮验证连通性。
+  - 新增后端同源代理 `agent_api.py`：`POST /xiaoneng-director/agent/call` 转发请求（绕开浏览器 CORS，支持 Bearer 鉴权、自定义方法/请求体、响应截断到 4 KB）；`GET /xiaoneng-director/agent/status` 报告 ComfyUI 内置 comfy-agent 是否可用。
+
+### Changed
+
+- 设置面板与工作台同色系深色主题，分组卡片式布局，窄屏自动适配。
+
 ## [0.16.0] - 2026-12-22
 
 ### Changed
