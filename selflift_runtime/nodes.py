@@ -57,7 +57,7 @@ class _StageTimer:
         if resolution is not None:
             pixels = tuple(int(value * self.pixel_scale) for value in resolution)
             suffix = f" latent={resolution} pixels={pixels}"
-        logging.debug("[TimelineDirector two-stage timing] %s start (%s)%s", stage, timing_mode, suffix)
+        logging.debug("[xiaoneng_director two-stage timing] %s start (%s)%s", stage, timing_mode, suffix)
 
     def _now(self):
         if self.synchronize:
@@ -66,12 +66,12 @@ class _StageTimer:
 
     def mark(self, label):
         current = self._now()
-        logging.debug("[TimelineDirector two-stage timing] %s %s: %.3fs", self.stage, label, current - self.previous)
+        logging.debug("[xiaoneng_director two-stage timing] %s %s: %.3fs", self.stage, label, current - self.previous)
         self.previous = current
 
     def finish(self):
         current = self._now()
-        logging.debug("[TimelineDirector two-stage timing] %s total: %.3fs; after last mark: %.3fs",
+        logging.debug("[xiaoneng_director two-stage timing] %s total: %.3fs; after last mark: %.3fs",
                      self.stage, current - self.started, current - self.previous)
 
 
@@ -181,8 +181,8 @@ def _preload_high_model(patcher, latent, seed):
     try:
         memory_required = comfy.model_management.module_size(patcher.model)
         comfy.model_management.load_models_gpu([patcher], memory_required=memory_required)
-        logging.info(
-            "[TimelineDirector SelfLift] high-res model pre-loaded before sampling "
+        logging.warning(
+            "[xiaoneng_director SelfLift] high-res model pre-loaded before sampling "
             "(params=%.0fM, aimdo=%s)",
             memory_required / (1024 ** 2),
             bool(getattr(comfy.model_management, "aimdo_enabled", False)),
@@ -191,7 +191,7 @@ def _preload_high_model(patcher, latent, seed):
         raise
     except Exception as exc:
         # Preloading is an optimization: never fail a run because of it.
-        logging.warning("[TimelineDirector SelfLift] high-res preload skipped: %s", exc)
+        logging.warning("[xiaoneng_director SelfLift] high-res preload skipped: %s", exc)
 
 
 def _sampler_function_name(sampler) -> str:
@@ -226,8 +226,8 @@ def _validate_sampling(model_sampling, sampler):
     # name. The name check is what keeps SelfLift working under ComfyUI 0.49's
     # v3 io SAMPLER plumbing, where the kernel object is re-bound.
     is_euler = fn is comfy.k_diffusion.sampling.sample_euler or name == "sample_euler"
-    logging.info(
-        "[TimelineDirector SelfLift] sampler check: kernel=%s by_identity=%s by_name=%s type=%s",
+    logging.warning(
+        "[xiaoneng_director SelfLift] sampler check: kernel=%s by_identity=%s by_name=%s type=%s",
         _sampler_function_name(sampler),
         fn is comfy.k_diffusion.sampling.sample_euler,
         name == "sample_euler",
@@ -467,7 +467,7 @@ def _debug_dump(vae, latents):
 def progressive_sample(model, positive, negative, vae, latent_image, sampler, sigmas, seed, cfg,
                        transition_step, lowres_scale, rho, w_min, w_max, latent_upsample, latent_lifter=None,
                        highres_tiling=False, model_hires=None, live_preview=None,
-                       stage_segment=0, stage_total=0):
+                       stage_segment=0, stage_total=0, engine_force="auto", tela_accel=None):
     _validate_schedule(sigmas, transition_step)
     # 生成阶段广播（AIMixer同款文字进度）：独立于低清预览开关，关闭预览也能
     # 看到「模型加载 / 低清N步 / 高清N步 / VAE解码」的阶段进度。全部 best-effort。
@@ -508,7 +508,7 @@ def progressive_sample(model, positive, negative, vae, latent_image, sampler, si
     h = max(2, round(H * lowres_scale / 2) * 2)
     w = max(2, round(W * lowres_scale / 2) * 2)
     low_shape = (b, c, t, h, w) if video else (b, c, h, w)
-    logging.debug("[TimelineDirector two-stage] low_latent=%s target_latent=%s spatial_lift=(%.4f, %.4f) "
+    logging.debug("[xiaoneng_director two-stage] low_latent=%s target_latent=%s spatial_lift=(%.4f, %.4f) "
                  "low_nfe=%d high_nfe=%d sigma_prediction=%.8g sigma_resume=%.8g "
                  "rho=%.4f weights=(%.4f, %.4f) direct_lift=%s pixel_anchor=%s cfg=%.4f mask=%s hires_model=%s",
                  low_shape, tuple(streams[0].shape), H / h, W / w,
@@ -596,7 +596,7 @@ def progressive_sample(model, positive, negative, vae, latent_image, sampler, si
     if previous_low_carry is not None:
         if not drift_continuation:
             raise ValueError(
-                "SelfLift: a previous low-resolution carry requires Timeline Director Drift-Control"
+                "SelfLift: a previous low-resolution carry requires xiaoneng_director Drift-Control"
             )
         low_video = _splice_previous_low_tail(
             low_video, previous_low_carry, drift_state.prefix_steps
@@ -717,7 +717,11 @@ def progressive_sample(model, positive, negative, vae, latent_image, sampler, si
     tela_ck_low = tela_ck_high = tela_sampler = None
     tela_loras_low = tela_loras_high = ()
     tela_lib = None
-    if _tela_handoff is not None and video and b == 1 and c == 24 and len(audio_streams) <= 1 and h % 2 == 0 and w % 2 == 0 and H % 2 == 0 and W % 2 == 0:
+    # 引擎自由切换：engine_force=comfyui 时完全跳过 Tela 资格检查，强制原生采样；
+    # auto/tela 都先做资格检查（tela 是「优先 Tela、不合格则回退并告警」）。
+    force_native = str(engine_force).strip().lower() == "comfyui"
+    force_tela = str(engine_force).strip().lower() == "tela"
+    if not force_native and _tela_handoff is not None and video and b == 1 and c == 24 and len(audio_streams) <= 1 and h % 2 == 0 and w % 2 == 0 and H % 2 == 0 and W % 2 == 0:
         ck_low, samp_low, reason_low = _tela_handoff.check_tela_eligibility(
             model, positive_low, sampler, cfg=cfg, highres_tiling=highres_tiling,
         )
@@ -733,10 +737,53 @@ def progressive_sample(model, positive, negative, vae, latent_image, sampler, si
                 tela_ck_low, tela_ck_high, tela_sampler = ck_low, ck_high, samp_low
                 tela_loras_low, tela_loras_high = loras_low, loras_high
         else:
-            logging.info(
-                "[TimelineDirector Tela] two-stage fallback to ComfyUI (low=%s, high=%s)",
+            logging.warning(
+                "[xiaoneng_director Tela] two-stage fallback to ComfyUI (low=%s, high=%s)",
                 reason_low, reason_high,
             )
+    if force_tela and not use_tela:
+        logging.warning(
+            "[xiaoneng_director Tela] engineForce=tela but Tela is not eligible "
+            "(low=%s, high=%s); falling back to ComfyUI native sampling.",
+            reason_low if _tela_handoff is not None else "tela bridge unavailable",
+            reason_high if _tela_handoff is not None else "tela bridge unavailable",
+        )
+
+    # 引擎指示灯：二采引擎在资格检查后才确定，此处广播真实引擎；
+    # stage_info 可能还未就绪（此处已由函数入参给出），无段号时灯依然会亮。
+    try:
+        from .. import live_preview as _lp
+        _lp.push_engine(engine=("tela" if use_tela else "comfyui"),
+                        segment=stage_info[0] if stage_info else 0,
+                        segment_total=stage_info[1] if stage_info else 0)
+    except Exception:
+        pass
+
+    # 引擎决策日志：与指示灯使用同一个判定结果，避免「灯与日志说法不一致」。
+    try:
+        from ..self_check import log_engine_decision
+
+        if force_native:
+            _reason = "用户强制选择 ComfyUI 原生采样"
+        elif use_tela:
+            _reason = "Tela 资格检查通过（低清/高清均合格）"
+            if tela_accel is not None:
+                _reason += f"；{tela_accel.describe()}"
+        else:
+            _reason = (
+                f"回退 ComfyUI（低清: {reason_low}; 高清: {reason_high}）"
+                if _tela_handoff is not None
+                else "Tela 桥接不可用"
+            )
+        log_engine_decision(
+            engine_force,
+            "tela" if use_tela else "comfyui",
+            reason=_reason,
+            segment=stage_info[0] if stage_info else 0,
+            segment_total=stage_info[1] if stage_info else 0,
+        )
+    except Exception:
+        pass
 
     tela_engine = None
     tela_audio_scale = 1.0
@@ -780,19 +827,46 @@ def progressive_sample(model, positive, negative, vae, latent_image, sampler, si
                 audio_mask=(auxiliary_masks[0] if auxiliary_masks else None),
                 drift_state=(low_drift_state if drift_continuation else None),
             )
-            logging.info(
-                "[TimelineDirector Tela] two-stage low-res start: steps=%d/%d latent=%s drift=%s loras=%d checkpoint=%s",
+            logging.warning(
+                "[xiaoneng_director Tela] two-stage low-res start: steps=%d/%d latent=%s drift=%s loras=%d checkpoint=%s",
                 transition_step, total_steps, tuple(low_anchor.shape),
                 bool(drift_continuation), len(tela_loras_low), os.path.basename(tela_ck_low),
             )
             _tela_handoff.unload_comfy_vram()
             try:
                 tela_engine = _tela_handoff.open_director_engine(
-                    tela_lib, tela_ck_low, tela_sampler, tela_loras_low,
+                    tela_lib, tela_ck_low, tela_sampler, tela_loras_low, tela_accel,
                 )
-                _, _, boundary_state_np, boundary_x0_np = _tela_handoff.run_packed_request(
-                    tela_engine, req_low, tag="selflift-low",
-                )
+                # 低清监看：接入 Tela 原生进度回调，让「低清视频监看」在渲染
+                # 过程中就能看到画面，而不是等整块低清渲染完才出现一次。
+                tela_bridge = None
+                if live_preview is not None and video:
+                    try:
+                        from .. import live_preview as _lp
+
+                        tela_bridge = _tela_handoff.TelaProgressBridge(
+                            segment=int(live_preview.get("segment", 0)),
+                            segment_total=int(live_preview.get("segment_total", 0)),
+                            preview_every=int(live_preview.get("preview_every", 1)),
+                            stage=_lp.STAGE_LOW_SAMPLE,
+                            engine="tela",
+                        )
+                        tela_bridge.install(tela_engine)
+                    except Exception as exc:
+                        logging.warning("[xiaoneng_director Tela] low-res live preview skipped: %s", exc)
+                        tela_bridge = None
+                try:
+                    _, _, boundary_state_np, boundary_x0_np = _tela_handoff.run_packed_request(
+                        tela_engine, req_low, tag="selflift-low",
+                    )
+                finally:
+                    if tela_bridge is not None:
+                        tela_bridge.close()
+                        if tela_bridge.preview_frames_sent:
+                            logging.warning(
+                                "[xiaoneng_director Tela] low-res live preview pushed %d frame(s)",
+                                tela_bridge.preview_frames_sent,
+                            )
                 v_count = int(low_anchor.numel())
                 a_count = int(audio_streams[0].numel()) if audio_streams else 0
                 if boundary_state_np.size != v_count + a_count or boundary_x0_np.size != v_count + a_count:
@@ -811,24 +885,58 @@ def progressive_sample(model, positive, negative, vae, latent_image, sampler, si
                     low_streams = [low_video_state]
                     x0_streams = [low_video_x0]
                 del req_low, video_clean_low, audio_clean_low, noise_streams_low, video_noise_low, audio_noise_low, video_start_low, audio_start_low
+                # Tela 的低清是一整块阻塞渲染，没有逐步回调；渲染完成后补发
+                # LOW_SAMPLE 阶段，让「生成阶段进度」面板与 ComfyUI 路径同步。
+                if stage_info is not None:
+                    try:
+                        from .. import live_preview as _lp
+                        _lp.push_stage(segment=stage_info[0], segment_total=stage_info[1],
+                                       stage=_lp.STAGE_LOW_SAMPLE,
+                                       step=int(transition_step), step_total=int(transition_step),
+                                       engine="tela")
+                    except Exception:
+                        pass
                 try:
                     preview_video = torch.nn.functional.interpolate(
                         low_video_x0.float(), size=(t, H, W), mode="trilinear", align_corners=False
                     )
                     preview_x0 = _pack([preview_video] + x0_streams[1:], nested)
+                    # 低清视频监看：Tela 路径同样推送一张低清动图到导演台监看面板，
+                    # 与 ComfyUI 原生路径的 push_step_preview 行为保持一致。
+                    if live_preview is not None and video:
+                        try:
+                            from .. import live_preview as _lp
+                            _lp.push_step_preview(
+                                preview_x0,
+                                segment=int(live_preview.get("segment", 0)),
+                                segment_total=int(live_preview.get("segment_total", 0)),
+                                step=int(transition_step) - 1,
+                                total_steps=int(total_steps),
+                                preview_every=int(live_preview.get("preview_every", 1)),
+                            )
+                        except Exception:
+                            pass
                     callback(transition_step - 1, preview_x0, preview_x0, total_steps)
                     del preview_video, preview_x0
                 except Exception:
                     pass
-                logging.info("[TimelineDirector Tela] two-stage low-res complete")
+                logging.warning("[xiaoneng_director Tela] two-stage low-res complete")
             except comfy.model_management.InterruptProcessingException:
                 raise
             except Exception as exc:
-                logging.warning("[TimelineDirector Tela] low-res runtime fallback to ComfyUI: %s", exc)
+                logging.warning("[xiaoneng_director Tela] low-res runtime fallback to ComfyUI: %s", exc)
                 if tela_engine is not None:
                     tela_engine.close()
                     tela_engine = None
                 use_tela = False
+                # 运行时回退：纠正引擎指示灯为 ComfyUI。
+                try:
+                    from .. import live_preview as _lp
+                    _lp.push_engine(engine="comfyui",
+                                    segment=stage_info[0] if stage_info else 0,
+                                    segment_total=stage_info[1] if stage_info else 0)
+                except Exception:
+                    pass
 
         if not use_tela:
             comfy.samplers.sample(low_model, noise_low, positive_low, negative_low, cfg, low_model.load_device,
@@ -991,8 +1099,8 @@ def progressive_sample(model, positive, negative, vae, latent_image, sampler, si
                 audio_mask=(auxiliary_masks[0] if auxiliary_masks else None),
                 drift_state=(high_drift_state if drift_continuation else None),
             )
-            logging.info(
-                "[TimelineDirector Tela] two-stage high-res start: steps=%d/%d latent=%s drift=%s loras=%d checkpoint=%s",
+            logging.warning(
+                "[xiaoneng_director Tela] two-stage high-res start: steps=%d/%d latent=%s drift=%s loras=%d checkpoint=%s",
                 total_steps - transition_step, total_steps, (b, c, t, H, W),
                 bool(drift_continuation), len(tela_loras_high), os.path.basename(tela_ck_high),
             )
@@ -1000,11 +1108,37 @@ def progressive_sample(model, positive, negative, vae, latent_image, sampler, si
             try:
                 if tela_engine is None:
                     tela_engine = _tela_handoff.open_director_engine(
-                        tela_lib, tela_ck_high, tela_sampler, tela_loras_high,
+                        tela_lib, tela_ck_high, tela_sampler, tela_loras_high, tela_accel,
                     )
-                video_np, audio_np, _, _ = _tela_handoff.run_packed_request(
-                    tela_engine, req_high, tag="selflift-high",
-                )
+                # 高清监看：同样接入 Tela 原生进度回调，二采过程中也能看到画面。
+                high_bridge = None
+                if live_preview is not None and video:
+                    try:
+                        from .. import live_preview as _lp
+
+                        high_bridge = _tela_handoff.TelaProgressBridge(
+                            segment=int(live_preview.get("segment", 0)),
+                            segment_total=int(live_preview.get("segment_total", 0)),
+                            preview_every=int(live_preview.get("preview_every", 1)),
+                            stage=_lp.STAGE_HIGH_SAMPLE,
+                            engine="tela",
+                        )
+                        high_bridge.install(tela_engine)
+                    except Exception as exc:
+                        logging.warning("[xiaoneng_director Tela] high-res live preview skipped: %s", exc)
+                        high_bridge = None
+                try:
+                    video_np, audio_np, _, _ = _tela_handoff.run_packed_request(
+                        tela_engine, req_high, tag="selflift-high",
+                    )
+                finally:
+                    if high_bridge is not None:
+                        high_bridge.close()
+                        if high_bridge.preview_frames_sent:
+                            logging.warning(
+                                "[xiaoneng_director Tela] high-res live preview pushed %d frame(s)",
+                                high_bridge.preview_frames_sent,
+                            )
                 video_out = latent_format.process_out(
                     torch.from_numpy(video_np).reshape(b, c, t, H, W)
                 )
@@ -1016,16 +1150,34 @@ def progressive_sample(model, positive, negative, vae, latent_image, sampler, si
                     out_streams.append(latent_format.process_out(audio_tensor))
                 out = _pack(out_streams, nested)
                 del req_high, video_clean_high, audio_clean_high, guide_noise_high, audio_noise_high
+                # 与低清同理：Tela 高清渲染无逐步回调，完成后补发 HIGH_SAMPLE 阶段。
+                if stage_info is not None:
+                    try:
+                        from .. import live_preview as _lp
+                        _lp.push_stage(segment=stage_info[0], segment_total=stage_info[1],
+                                       stage=_lp.STAGE_HIGH_SAMPLE,
+                                       step=int(total_steps - transition_step),
+                                       step_total=int(total_steps - transition_step), engine="tela")
+                    except Exception:
+                        pass
                 try:
                     callback(total_steps - 1, out, out, total_steps)
                 except Exception:
                     pass
-                logging.info("[TimelineDirector Tela] two-stage high-res complete")
+                logging.warning("[xiaoneng_director Tela] two-stage high-res complete")
             except comfy.model_management.InterruptProcessingException:
                 raise
             except Exception as exc:
-                logging.warning("[TimelineDirector Tela] high-res runtime fallback to ComfyUI: %s", exc)
+                logging.warning("[xiaoneng_director Tela] high-res runtime fallback to ComfyUI: %s", exc)
                 out = None
+                # 运行时回退：纠正引擎指示灯为 ComfyUI。
+                try:
+                    from .. import live_preview as _lp
+                    _lp.push_engine(engine="comfyui",
+                                    segment=stage_info[0] if stage_info else 0,
+                                    segment_total=stage_info[1] if stage_info else 0)
+                except Exception:
+                    pass
             finally:
                 if tela_engine is not None:
                     tela_engine.close()
@@ -1087,7 +1239,7 @@ def progressive_sample(model, positive, negative, vae, latent_image, sampler, si
                 return result
 
             if highres_tiling:
-                logging.debug("[TimelineDirector two-stage] automatic high-resolution tiling enabled")
+                logging.debug("[xiaoneng_director two-stage] automatic high-resolution tiling enabled")
 
             # High-resolution stop/hang protection.  Wrap the denoiser so every
             # step (including the first one) checks the interrupt flag before
@@ -1171,6 +1323,15 @@ class SelfLiftH3Sampler:
             "live_preview_every": ("INT", {"default": 2, "min": 1, "max": 1000, "tooltip": "Internal: push one preview every N low-resolution steps (2 = half the preview cost, visually almost identical). Set 0 via the segment sampler's live-preview switch to disable."}),
             "stage_segment": ("INT", {"default": 0, "min": 0, "max": 4095, "tooltip": "Internal: segment number for the generation-stage text progress (model load / sampling / VAE decode). Independent of the low-res preview switch."}),
             "stage_total": ("INT", {"default": 0, "min": 0, "max": 4095, "tooltip": "Internal: total segment count for the generation-stage text progress."}),
+            "engine_force": (["auto", "tela", "comfyui"], {"default": "auto", "tooltip": "Engine choice from the director: auto = use Tela when eligible, comfyui = force native PyTorch sampling, tela = require Tela (falls back with a warning if ineligible)."}),
+            "tela_accel_enabled": ("BOOLEAN", {"default": True, "label_on": "Tela 原生加速：开启", "label_off": "Tela 原生加速：关闭", "tooltip": "Tela 原生加速：Spark 稀疏注意力 + 跨步 x0 缓存 + 块级 KV 复用 + CUDA Graph。不加 LoRA、不改采样器。"}),
+            "tela_spark": ("BOOLEAN", {"default": True, "label_on": "Spark 稀疏注意力：开启", "label_off": "Spark 稀疏注意力：关闭", "tooltip": "Tela 的 Spark-H3 块稀疏注意力，等价于 ComfyUI 侧的 BlockSparseAttention。"}),
+            "tela_spark_topk": ("FLOAT", {"default": 0.2, "min": 0.01, "max": 1.0, "step": 0.01, "tooltip": "Spark 保留比例，越小越快但细节越少。0.2 为官方推荐。"}),
+            "tela_step_cache": (["off", "tea", "taylor", "reuse", "reuse+tea", "reuse+taylor"], {"default": "tea", "tooltip": "跨步 x0 缓存模式，等价于 ComfyUI 侧的 TeaCache。tea 最稳；reuse+taylor 更激进。"}),
+            "tela_step_cache_thresh": ("FLOAT", {"default": 0.22, "min": 0.01, "max": 1.0, "step": 0.01, "tooltip": "跨步缓存跳过阈值，越大跳过越多越快。0.22 为官方推荐。"}),
+            "tela_reuse": ("BOOLEAN", {"default": True, "label_on": "块级 KV 复用：开启", "label_off": "块级 KV 复用：关闭", "tooltip": "Tela 独有的块级 KV 跨步复用，ComfyUI 侧没有等价物。"}),
+            "tela_ref_cache": (["off", "auto", "dna"], {"default": "auto", "tooltip": "参考图 source-KV 缓存。auto 自动，dna 对 DNA 类参考图更准。"}),
+            "tela_cuda_graph": ("BOOLEAN", {"default": True, "label_on": "CUDA Graph：开启", "label_off": "CUDA Graph：关闭", "tooltip": "静态形状 CUDA Graph 捕获与重放，减少 kernel launch 开销。"}),
         }}
 
     RETURN_TYPES = ("LATENT",)
@@ -1180,7 +1341,10 @@ class SelfLiftH3Sampler:
     def sample(self, model, positive, negative, vae, latent_image, sampler, sigmas, seed, cfg,
                transition_step, lowres_scale, rho, w_min, w_max, upscaler_model, model_hires=None,
                highres_tiling=False, live_preview_segment=0, live_preview_total=0, live_preview_every=2,
-               stage_segment=0, stage_total=0):
+               stage_segment=0, stage_total=0, engine_force="auto",
+               tela_accel_enabled=True, tela_spark=True, tela_spark_topk=0.2,
+               tela_step_cache="tea", tela_step_cache_thresh=0.22, tela_reuse=True,
+               tela_ref_cache="auto", tela_cuda_graph=True):
         if rho == 0.0 and upscaler_model == "none":
             raise ValueError(
                 "SelfLift H3: rho=0 with upscaler_model=none disables both SelfLift-zero correction "
@@ -1200,11 +1364,24 @@ class SelfLiftH3Sampler:
                 "segment_total": int(live_preview_total),
                 "preview_every": int(live_preview_every),
             }
+        tela_accel = None
+        if _tela_handoff is not None:
+            tela_accel = _tela_handoff.TelaAccelConfig(
+                enabled=bool(tela_accel_enabled),
+                spark=bool(tela_spark),
+                spark_topk=float(tela_spark_topk),
+                step_cache=str(tela_step_cache),
+                step_cache_thresh=float(tela_step_cache_thresh),
+                reuse=bool(tela_reuse),
+                ref_cache=str(tela_ref_cache),
+                cuda_graph=bool(tela_cuda_graph),
+            )
         return (progressive_sample(model, positive, negative, vae, latent_image, sampler, sigmas, seed, cfg,
                                    transition_step, lowres_scale, rho, w_min, w_max, "nearest",
                                    latent_lifter=lifter, highres_tiling=highres_tiling, model_hires=model_hires,
                                    live_preview=live_preview,
-                                   stage_segment=stage_segment, stage_total=stage_total),)
+                                   stage_segment=stage_segment, stage_total=stage_total,
+                                   engine_force=engine_force, tela_accel=tela_accel),)
 
 
 class SelfLiftImageSampler:

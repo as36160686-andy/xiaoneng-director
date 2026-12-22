@@ -365,7 +365,7 @@ def _normalize_checkpoint_dtype(state_dict, model_name=""):
     if dtype not in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
         raise ValueError(f"SelfLift: unsupported upscaler weight dtype {dtype}")
     if any(value.is_floating_point() and value.dtype != dtype for value in state_dict.values()):
-        logging.debug("TimelineDirector: normalizing mixed upscaler floating-point tensors to %s", dtype)
+        logging.debug("xiaoneng_director: normalizing mixed upscaler floating-point tensors to %s", dtype)
     return {name: value.to(dtype=dtype) if value.is_floating_point() else value
             for name, value in state_dict.items()}
 
@@ -432,7 +432,7 @@ def learned_latent_lift(z0_low, out_hw, model_name, device=None, temporal_split=
     windows = list(_temporal_windows(length, chunk, overlap)) if chunked else []
     actual_window = max(end - start + 2 * overlap for _, _, start, end in windows) if chunked else length
     budget_window = model.temporal_window_budget(length)
-    logging.debug("[TimelineDirector upscaler] model=%s dtype=%s input=%s target_hw=%s "
+    logging.debug("[xiaoneng_director upscaler] model=%s dtype=%s input=%s target_hw=%s "
                  "spatial_lift=(%.4f, %.4f) scale_embedding=%.4f mode=%s "
                  "chunk=%d overlap=%d windows=%d max_input_window=%d budget_window=%d "
                  "estimated_workspace=%.2f MiB",

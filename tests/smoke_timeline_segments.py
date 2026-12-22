@@ -61,12 +61,19 @@ except ValueError as error:assert 'every segment' in str(error)
 else:raise AssertionError('partial segment prompt mode accepted')
 director=sys.modules[finite.__package__+'.minimax_h3_timeline_director']
 source['timeline']['segmentConfig']['activeIndex']=1
+# 0.13.0: the planner is a one-stop node that expands an internal subgraph
+# (sampler -> save -> cleanup -> sound) instead of returning a materialized
+# plan.  The plan is verified through the sampler node's embedded finite_plan.
 with patch.object(director,'_create_prompt_media_bundle',side_effect=lambda plan:plan):
-    complete,=director.MiniMaxH3TimelinePlanner.execute(
+    out=director.MiniMaxH3TimelinePlanner.execute(
         640,352,8,json.dumps(source['timeline']),
     )
-    assert complete['prompt_index'] is None
-    assert finite._require_finite_plan(complete)['segment_lengths']==[56,73,39]
+assert len(out.args)==1, out.args
+assert out.args[0][0].endswith('.cleanup'), out.args
+sampler_key=[k for k in out.expand if k.endswith('.sampler')][0]
+complete=out.expand[sampler_key]['inputs']['finite_plan']
+assert complete['prompt_index'] is None
+assert finite._require_finite_plan(complete)['segment_lengths']==[56,73,39]
 # Source clips stay on their global clock and expose only this window's intersection.
 source['timeline']['videoClips']=[{'id':'v','file':'clip.mp4','start':1.,'trimStart':4.,'duration':10.,'hasAudio':False,'referenceMode':'edit'}]
 video_plan=finite._require_finite_plan(source)['segment_plans'][1]
@@ -88,7 +95,12 @@ nodes=list(graph.values())
 continuations=[n['inputs'] for n in nodes if n['class_type']=='MiniMaxH3FiniteLatentContinuation']
 assert [n['overlap_frames'] for n in continuations]==[0,22,0]
 assert 'previous_images' not in continuations[2] and 'previous_latent' not in continuations[2]
-assert len([n for n in nodes if n['class_type']=='MiniMaxH3FiniteAudioTrimTail'])==1
+# v0.9.0 audio scheme: every segment's audio is trimmed head-aligned by
+# MiniMaxH3SegmentAudioRestore and joined with AudioConcat; the old
+# MiniMaxH3FiniteAudioTrimTail double-trim is gone.
+assert len([n for n in nodes if n['class_type']=='MiniMaxH3SegmentAudioRestore'])==3
+assert len([n for n in nodes if n['class_type']=='MiniMaxH3FiniteAudioTrimTail'])==0
+assert len([n for n in nodes if n['class_type']=='AudioConcat'])==2
 assert [n['inputs']['plan']['length'] for n in nodes if n['class_type']=='MiniMaxH3TimelineEncoder']==[56,73,39]
 images=torch.zeros(39,2,2,3);audio={'sample_rate':24000,'waveform':torch.ones(1,1,39000)}
 out=finite.MiniMaxH3FiniteSegmentFinalize.execute({},images,2,0,True,audio)
@@ -117,13 +129,16 @@ assert carried[1]['samples']=='masked' and carried[3]=='patched'
 
 # The planner switch replaces every internal segment sampler with SelfLift;
 # users do not add a second sampler node to the workflow manually.
+# NOTE: checkpoint_is_h3_compatible() validates against the real disk
+# (folder_paths.get_folder_paths + os.path.isfile + safetensors header), so the
+# mocked file list must name a model that actually exists on this machine.
 second_pass=copy.deepcopy(source)
 second_pass['timeline']['secondPass']=True
-second_pass['timeline']['secondPassModel']='minimax_h3_latent_upscaler_3d_bf16.safetensors'
+second_pass['timeline']['secondPassModel']='h3_upscaler_lms_v0.1.safetensors'
 second_pass['timeline']['secondPassHighSteps']=5
 with patch.object(
     finite.folder_paths, 'get_filename_list',
-    return_value=['minimax_h3_latent_upscaler_3d_bf16.safetensors'],
+    return_value=['h3_upscaler_lms_v0.1.safetensors'],
 ):
     second_pass_result=finite.MiniMaxH3FiniteSegmentSampler.execute(
         model='model',clip='clip',vae='vae',audio_vae='audio_vae',finite_plan=second_pass,
@@ -134,12 +149,12 @@ second_pass_nodes=list(second_pass_result.expand.values())
 selflift=[n for n in second_pass_nodes if n['class_type']=='MiniMaxH3TimelineSelfLiftSampler']
 assert len(selflift)==3
 assert all(n['inputs']['transition_step']==3 for n in selflift)
-assert all(n['inputs']['upscaler_model']=='minimax_h3_latent_upscaler_3d_bf16.safetensors' for n in selflift)
+assert all(n['inputs']['upscaler_model']=='h3_upscaler_lms_v0.1.safetensors' for n in selflift)
 assert not [n for n in second_pass_nodes if n['class_type']=='SamplerCustomAdvanced']
 assert 'Two-stage sampling ran on every segment' in second_pass_result[3]
 assert '3 low-resolution step(s), 5 full-resolution step(s)' in second_pass_result[3]
 for invalid_high_steps in (0, 8, 9):
-    try:finite._selflift_settings(8,'minimax_h3_latent_upscaler_3d_bf16.safetensors',invalid_high_steps)
+    try:finite._selflift_settings(8,'h3_upscaler_lms_v0.1.safetensors',invalid_high_steps)
     except ValueError as error:assert 'lower than the Basic Scheduler step count' in str(error) or invalid_high_steps==0
     else:raise AssertionError(f'Invalid high-resolution step count accepted: {invalid_high_steps}')
 print('timeline segment planning and execution graph: PASS')

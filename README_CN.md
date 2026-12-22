@@ -2,7 +2,7 @@
 
 简体中文 · [English](README_EN.md)
 
-- 当前版本：**0.10.1（V9.0）**，发布日期 2026-12-21，完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+- 当前版本：**0.10.4（V9.0）**，发布日期 2026-12-21，完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 最近改动（v0.9.4 → v0.10.0，2026-12-21）
 
@@ -59,12 +59,14 @@
 
 插件现已在内部采样链路中原生支持 [Tela](https://github.com/sfumato-ai/tela) 加速引擎：
 
-- **零工作流改动**：用户无需更换节点、重新连线或修改工作流，0.MiniMax H3导演台 工作流即可原样使用。
+- **V2 工作流零额外连线**：使用内置 V2 工作流（原「加速插件」子图已 Bypass）时，无需更换节点或重新连线；加速栈由插件内部按引擎选择自动注入。
 - **完整覆盖一采与 SelfLift 二采**：同时支持普通一采与 SelfLift 两阶段采样（例如总 8 步、`6 步低清 + Latent 放大 + 2 步高清`），完整保留分段 Drift-Control 动态前缀遮罩、Soft AV 音频续接以及原音锁定语义。
 - **LoRA 原生透传与专用加载节点**：
   - 新增 **MiniMax H3 加载 LoRA**（`MiniMaxH3LoraLoader`）节点：支持 `auto`（默认推荐，自动区分纯低秩 LoRA 与 Acc-8Step/pi-H3 加速 LoRA 并在 `branch`/`fold` 间切换）、`branch`（在线旁路）、`fold`（合并权重）、`ref`（仅参考 token）四种 Tela 模式，可串联多个节点叠加多个 LoRA，并同步保留 ComfyUI 原生回退兼容性。
   - 原有工作流中直接使用的 ComfyUI 内置 **LoraLoader** / **LoraLoaderModelOnly** 也会自动被插件识别并透传给 Tela 加速引擎，无需更换节点即可加速。
 - **自动回退**：未检测到带交接接口的 Tela 运行时库，或当前模型挂载了未知自定义补丁 / 不支持的采样器时，自动无缝回退到 ComfyUI 原生采样，不影响原有功能。
+- **引擎联动加速栈（v0.10.2）**：TeaCache / SageAttention / BlockSparseAttention 由插件内部编排；「引擎 = ComfyUI」自动注入，「引擎 = Tela / 自动」不注入，避免 Tela 被 `model_function_wrapper` / `patches_replace` 禁用。Tela 与 SelfLift 二采可同时开启，两条路径互不干扰。
+- **Tela 加速 patch 白名单（v0.10.3）**：即便浏览器仍提交缓存的旧工作流（加速子图未 Bypass），Tela 资格检查也会精确放行 TeaCache / BlockSparse / SageAttention 三类已知 patch，不再因此回退 ComfyUI——这些 patch 由 C++ DLL 渲染时不会执行。未知 patch 仍拒绝；如需恢复严格模式，设置环境变量 `TIMELINE_DIRECTOR_TELA_STRICT_ACCEL=1`。
 - **显存规划与安装启用（已适配 Tela `v0.5.22`）**：
   - **Windows x64 预编译包（推荐，开箱即用）**：从 Tela 官方 GitHub Release 下载 `tela-director-windows-x86_64-cu13.zip`（基于 Tela `v0.5.22`，支持 RTX 30/40/50 系及 A100/H100，`sm_80/86/89/90/120`，适配 PyTorch `cu130` 或 CUDA 13 Toolkit；启用 CUDA Graph、PDL、Windows WDDM 显存保护与未裁剪 Comfy-Org 底模支持），直接解压到插件根目录 `ComfyUI/custom_nodes/xiaoneng-director/`（使 `tela_runtime/director/tela.dll` 就位；同时向后兼容旧版 `h3.dll`），重启 ComfyUI 即自动生效。
   - **自行编译 / Linux**：可基于上游 [sfumato-ai/tela](https://github.com/sfumato-ai/tela) `v0.5.22` 应用本仓库 [tela_handoff.patch](tela_handoff.patch) 编译 `tela.dll` / `libtela.so`，放入 `tela_runtime/director/` 或通过环境变量 `TIMELINE_DIRECTOR_TELA_LIB` 指定完整路径。
@@ -85,7 +87,11 @@
 - **运行环境与显卡架构**：
   - 预编译 Windows `tela.dll` 支持 **RTX 30 / 40 / 50 系及 A100 / H100**（`sm_80/86/89/90/120`），需要 **PyTorch `cu130`** 或本机已安装 **CUDA 13 Toolkit**；若仍在使用旧版 CUDA 12 环境，需升级 PyTorch 至 `cu130` 或自行编译。
 - **如何确认 Tela 真正生效**：
-  - 观察 ComfyUI 控制台日志：看到 `[TimelineDirector Tela] two-stage low-res complete` / `two-stage high-res complete` 或 `single-stage complete`（且中间没有出现 `fallback to ComfyUI`）即表示已全程走 Tela 加速；如果出现 `fallback to ComfyUI (...)`，括号内的原因就是触发回退的具体项。
+  - 观察 ComfyUI 控制台日志：看到 `[xiaoneng_director Tela] two-stage low-res complete` / `two-stage high-res complete` 或 `single-stage complete`（且中间没有出现 `fallback to ComfyUI`）即表示已全程走 Tela 加速；如果出现 `fallback to ComfyUI (...)`，括号内的原因就是触发回退的具体项。
+- **启动自检与引擎决策日志**：
+  - ComfyUI 启动后，控制台会输出一段 `[xiaoneng_director] ===== 启动自检 =====` 报告，包含插件版本、Tela 运行时是否可用、加速 patch 白名单状态、ComfyUI 加速节点安装情况与当前生效的环境开关。
+  - 每次引擎决策都会打印一行：`[xiaoneng_director] 引擎决策（段 x/y）: 选择=auto → 实际=tela | 加速节点齐备 | 原因: ...`。该行与导演台指示灯共用同一判定结果，可直接用于排查「为什么没走 Tela」。
+  - 可用环境变量 `TIMELINE_DIRECTOR_TELA_STRICT_ACCEL=1` 恢复严格模式（已知加速 patch 也会拒绝 Tela），便于对比排查。
 
 ### 约一分钟直接生成案例
 

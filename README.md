@@ -2,7 +2,7 @@
 
 一个 ComfyUI 自定义节点包：把参考视频、配对原声、固定 Guide、独立图片 / 音频集中到一条可编辑时间线上，驱动 MiniMax H3 生成从单镜到任意长度的分段视频，并支持**选段运行 + 缓存拼接**、音画同步、逐段进度与低清预览。
 
-- 当前版本：**0.10.1（V9.0）**，发布日期 2026-12-21，完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+- 当前版本：**0.10.4（V9.0）**，发布日期 2026-12-21，完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 - 配套 skill：[xiaoneng-duanju v1.6.59](https://github.com/as36160686-andy/xiaoneng-duanju) — 从剧本产出八提示词与 `.mmxpack.zip` 导演包，导入本导演台即可生成。
 - 项目定位：xiaoneng_Director 是独立的 ComfyUI 自定义节点包，重点在选段运行语义、音画同步、时间线分段管理、按槽素材合并与拖拽排序、运行可观测性。
 
@@ -57,6 +57,7 @@
 - **长视频数字人**：独立音频可设为「锁定原声」，源波形在时间线切片后经原生 AV mask/sigma 路径注入，口型由音频驱动，成片音轨保持上传录音不变。
 - **两阶段渐进分辨率**：75% 低分辨率 + 25% 高分辨率，后期段同时携带低分辨率尾帧与高分辨率上下文，避免反复缩放的质量损失。运行时已内置，无需另装 `comfyui-SelfLift`。
 - **Tela 加速**：采样链路原生支持 Tela 引擎，工作流零改动即可加速单阶段与两阶段采样；缺少运行时或检测到不支持的选项时自动回退到原生 ComfyUI。
+- **引擎联动加速栈**：TeaCache / SageAttention / BlockSparseAttention 已由插件内部编排。选择「引擎 = ComfyUI」时自动注入并加速原生路径；选择「引擎 = Tela / 自动」时不注入，确保 Tela 资格检查通过。Tela 与 SelfLift 二采可同时开启，互不冲突。
 - **二采可随时停止 + 高分辨率显存保护**：两阶段高分辨率阶段在每一次去噪调用最前面都检查「停止」标志（包装模型 `model_function_wrapper`，保留 TeaCache 等已有包装），并在采样前主动预加载高分辨率模型、重置 DynamicVRAM 水位。解决 1280×736 等大分辨率下高分辨率第一步卡在 DynamicVRAM 首次初始化、点停止无响应的问题。两项默认开启，可用环境变量 `H3_SELFLIFT_INTERRUPT_WRAPPER=0` / `H3_SELFLIFT_PRELOAD_HIGH=0` 关闭。注意：若模型链接了 TeaCache 等注入 `model_function_wrapper` 的节点，Tela 会被禁用并回退到原生 ComfyUI（这是 Tela 的安全策略，非故障）。
 - **段间显存清理档位开关**：两个有限分段采样器节点均有「段间显存清理」下拉：`auto`（默认，跟随环境变量 `H3_SEGMENT_CLEANUP`，缺省 light）/ `off` / `light`（gc + 清缓存 + 重置 aimdo 水位）/ `full`（再卸载所有模型，显存最省、每段多耗几秒）。在子图节点里即可切换，无需改环境变量重启。8GB 显卡在大分辨率二采阶段卡死时可切到 `full` 试试；高分辨率分块（`highres_tiling`）默认关闭、不受此项影响。
 

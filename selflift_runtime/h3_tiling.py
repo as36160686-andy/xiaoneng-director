@@ -164,7 +164,7 @@ def _prepare_tiled_sampling(executor, model, noise_shape, conds, model_options=N
                 break
         count = len(regions)
         plan['tiles'] = count
-        logging.debug("[TimelineDirector tiling] axis=%s tiles=%d target=%.2f MiB estimate_fits=%s",
+        logging.debug("[xiaoneng_director tiling] axis=%s tiles=%d target=%.2f MiB estimate_fits=%s",
                      'H' if axis == 3 else 'W', plan['tiles'], available / 2**20, minimum <= available)
     regions = _regions(video_shape[axis], count)
     if len(regions) == 1 or force_offload:
@@ -172,7 +172,7 @@ def _prepare_tiled_sampling(executor, model, noise_shape, conds, model_options=N
                         force_full_load=force_full_load, force_offload=force_offload)
     budget_shape, tile_shape, buffer_bytes, preferred, minimum = _budget(
         model, noise_shape, conds, latent_shapes, regions, axis)
-    logging.debug("[TimelineDirector tiling] largest_tile=%s full_audio=%s full_state_buffers=%.2f MiB "
+    logging.debug("[xiaoneng_director tiling] largest_tile=%s full_audio=%s full_state_buffers=%.2f MiB "
                  "minimum=%.2f MiB preferred=%.2f MiB (ComfyUI estimates; additional models and reserves excluded)",
                  tuple(tile_shape), audio_shape, buffer_bytes * noise_shape[0] / 2**20,
                  minimum / 2**20, preferred / 2**20)
@@ -197,7 +197,7 @@ def _available_workspace(model):
     pool = min(manager.get_total_memory(model.load_device), free + reclaimable)
     weights = min(model.model_size(), pool * manager.MIN_WEIGHT_MEMORY_RATIO)
     available = max(0, pool - weights - manager.minimum_inference_memory())
-    logging.debug("[TimelineDirector tiling] free=%.2f MiB reclaimable_weights=%.2f MiB "
+    logging.debug("[xiaoneng_director tiling] free=%.2f MiB reclaimable_weights=%.2f MiB "
                  "weight_allowance=%.2f MiB workspace=%.2f MiB",
                  free / 2**20, reclaimable / 2**20, weights / 2**20, available / 2**20)
     return available

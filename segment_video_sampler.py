@@ -24,6 +24,7 @@ from .minimax_h3_finite_segments import (
     H3_FPS,
     FiniteLoopState,
     FiniteSegmentPlan,
+    _engine_force_settings,
     _finite_locked_audio_asset,
     _finite_plan_for_segment,
     _finite_video_audio_muted,
@@ -33,6 +34,9 @@ from .minimax_h3_finite_segments import (
     _segment_run_flags,
     _selflift_settings,
     _silent_audio_interval,
+    _tela_accel_settings,
+    resolve_engine_force,
+    wrap_model_with_comfy_accelerators,
 )
 from .tela_handoff import can_use_tela_single_stage
 
@@ -330,9 +334,20 @@ class MiniMaxH3FiniteSegmentVideoSampler(io.ComfyNode):
         steps = drift_control_step_count(sigmas)
         if steps < 1:
             raise ValueError("Sampling requires a sigma schedule with at least one step")
-        lift = _selflift_settings(
-            steps, finite.get("second_pass_model", ""), finite.get("second_pass_high_steps"),
-        ) if finite.get("second_pass") else None
+        engine_force = resolve_engine_force(finite)
+        sampling_model = wrap_model_with_comfy_accelerators(
+            graph, model, engine_force, steps, id_prefix="video_accel",
+        )  # Python-side patches; no graph nodes created
+        lift = (
+            {
+                **_selflift_settings(
+                    steps, finite.get("second_pass_model", ""), finite.get("second_pass_high_steps"),
+                ),
+                **_engine_force_settings(finite),
+                **_tela_accel_settings(finite),
+            }
+            if finite.get("second_pass") else None
+        )
         run_flags = _segment_run_flags(finite)
         previous_latent_output = None
         for index, prompt in enumerate(finite["prompts"]):
@@ -352,7 +367,7 @@ class MiniMaxH3FiniteSegmentVideoSampler(io.ComfyNode):
                 prepared = graph.node(
                     "MiniMaxH3FiniteLoopPrepare", id=f"video_prepare_{number}", finite_plan=finite,
                     loop_state=state, segment_plan=segment_plan, positive=encoder.out(0),
-                    target_latent=encoder.out(1), model=model, sigmas=sigmas, vae=vae,
+                    target_latent=encoder.out(1), model=sampling_model, sigmas=sigmas, vae=vae,
                     audio_vae=audio_vae, iteration_index=index,
                     continue_audio_latent=bool(continue_audio_latent),
                 )
@@ -368,12 +383,14 @@ class MiniMaxH3FiniteSegmentVideoSampler(io.ComfyNode):
                         live_preview_total=int(finite["segment_count"]),
                         live_preview_every=max(1, int(live_preview_every)),
                     )
-                elif can_use_tela_single_stage(model, sampler, sigmas):
+                elif (engine_force != "comfyui" and can_use_tela_single_stage(model, sampler, sigmas)):
                     sampled = graph.node(
                         "MiniMaxH3InternalSampler", id=f"video_sample_{number}",
                         model=prepared.out(2), positive=prepared.out(0),
                         latent_image=prepared.out(1), sampler=sampler, sigmas=sigmas,
-                        seed=int(seed),
+                        seed=int(seed), stage_segment=number,
+                        stage_total=int(finite["segment_count"]),
+                        **_tela_accel_settings(finite),
                     )
                 else:
                     noise = graph.node("RandomNoise", id=f"video_noise_{number}", noise_seed=int(seed))

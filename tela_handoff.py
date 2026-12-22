@@ -1,4 +1,4 @@
-"""Internal Tela H3 acceleration bridge for Timeline Director sampling.
+"""Internal Tela H3 acceleration bridge for xiaoneng_director sampling.
 
 Provides ctypes bindings for the patched Tela shared library (``tela.dll`` /
 ``libtela.so``, with backward compatibility for legacy ``h3.dll`` / ``libh3.so``)
@@ -34,6 +34,17 @@ _TELA_LORAS_KEY = "minimax_h3_timeline_tela_loras"
 _TELA_LORA_PATCH_UUID_KEY = "minimax_h3_timeline_tela_lora_patch_uuid"
 _VALID_LORA_MODES = ("auto", "branch", "fold", "ref")
 _SEGMENT_KINDS = ("text", "cond", "cond_audio", "ref_img", "ref_audio", "audio", "video")
+
+# Tela renders inside its C++ DLL and never calls the Python denoiser, so the
+# ComfyUI-side acceleration patches are dead code on the Tela path. Allow only
+# the three known, tagged accelerator patches through the eligibility gate;
+# anything still unknown is rejected as before. Set
+# TIMELINE_DIRECTOR_TELA_STRICT_ACCEL=1 to restore the old strict behaviour.
+_TELA_STRICT_ACCEL_ENV = "TIMELINE_DIRECTOR_TELA_STRICT_ACCEL"
+_TEACACHE_WRAPPER_FLAG = "_teacache_wrapper"
+_BLOCK_SPARSE_PATCH_NAME = "dit"
+_BLOCK_SPARSE_BLOCK_NAME = "double_block"
+_BLOCK_SPARSE_CALLBACK_KEY = "block_sparse_attention"
 _DLL_DIR_HANDLES: list[Any] = []
 _DLL_DIRS_REGISTERED: set[str] = set()
 _RESOLVED_LIB_CACHE: tuple[str, Path | None] | None = None
@@ -97,6 +108,111 @@ class _Handoff(ct.Structure):
         ("audio_size", ct.c_size_t),
         ("boundary_size", ct.c_size_t),
     ]
+
+
+# ---------------------------------------------------------------------------
+# Tela live progress / preview API (tela_set_progress + tela_get_preview_frames)
+#
+# The Tela DLL renders inside C++/CUDA and reports its render stages through a
+# callback.  Without it the ComfyUI side only learns about a Tela run when the
+# whole block finishes, so the "低清视频监看" panel stayed empty during a Tela
+# render.  Wiring the native callback gives us per-step RGB24 frames
+# (TELA_STAGE_STEP_X0 -> tela_get_preview_frames) plus stage timings.
+# ---------------------------------------------------------------------------
+
+# tela_stage enum (native/include/tela/engine.h)
+TELA_STAGE_ENCODE_START = 0
+TELA_STAGE_ENCODE_DONE = 1
+TELA_STAGE_SAMPLE_START = 2
+TELA_STAGE_BLOCK = 3
+TELA_STAGE_STEP_X0 = 4
+TELA_STAGE_DECODE_START = 5
+TELA_STAGE_DECODE_DONE = 6
+TELA_STAGE_DONE = 7
+TELA_STAGE_CALIBRATE = 8
+
+_STAGE_NAMES = {
+    TELA_STAGE_ENCODE_START: "encode_start",
+    TELA_STAGE_ENCODE_DONE: "encode_done",
+    TELA_STAGE_SAMPLE_START: "sample_start",
+    TELA_STAGE_BLOCK: "block",
+    TELA_STAGE_STEP_X0: "step_x0",
+    TELA_STAGE_DECODE_START: "decode_start",
+    TELA_STAGE_DECODE_DONE: "decode_done",
+    TELA_STAGE_DONE: "done",
+    TELA_STAGE_CALIBRATE: "calibrate",
+}
+
+
+class _ProgressEvent(ct.Structure):
+    """Mirror of ``tela_progress_event`` from the Tela public header.
+
+    Field order and types must match exactly; ``tela_progress_event_bytes()``
+    is used as a runtime ABI check before the callback is installed.
+    """
+
+    _fields_ = [
+        ("stage", ct.c_int),
+        ("step", ct.c_int),
+        ("steps", ct.c_int),
+        ("block", ct.c_int),
+        ("blocks", ct.c_int),
+        ("frames", ct.c_int),
+        ("width", ct.c_int),
+        ("height", ct.c_int),
+        ("video_t", ct.c_int),
+        ("video_h", ct.c_int),
+        ("video_w", ct.c_int),
+        ("packed_rows", ct.c_int),
+        ("resident_blocks", ct.c_int),
+        ("total_blocks", ct.c_int),
+        ("is_spark", ct.c_int),
+        ("spark_topk", ct.c_float),
+        ("cc", ct.c_int),
+        ("gpu_name", ct.c_char_p),
+        ("quant", ct.c_char_p),
+        ("vram_budget", ct.c_size_t),
+        ("stream_bytes", ct.c_size_t),
+        ("stage_ms", ct.c_double),
+        ("encode_ms", ct.c_double),
+        ("dit_ms", ct.c_double),
+        ("decode_ms", ct.c_double),
+        ("denoised", _Floats),
+        ("is_device", ct.c_int),
+        ("cuda_stream", ct.c_void_p),
+        ("label", ct.c_char_p),
+        ("decoded_rgb", ct.c_void_p),
+        ("decoded_w", ct.c_int),
+        ("decoded_h", ct.c_int),
+        ("latent_channels", ct.c_int),
+        ("step_tflops", ct.c_double),
+    ]
+
+
+_PROGRESS_FN = ct.CFUNCTYPE(None, ct.c_void_p, ct.POINTER(_ProgressEvent))
+
+
+def progress_abi_matches(expected_bytes: int) -> bool:
+    """True when the loaded Tela build's ``tela_progress_event`` matches ours.
+
+    The event struct is passed by pointer into a C callback, so a layout
+    mismatch would read garbage.  The Tela build reports its own struct size
+    through ``tela_progress_event_bytes()``; comparing it against our ctypes
+    layout is the cheapest safe guard.
+    """
+    try:
+        expected = int(expected_bytes)
+    except Exception:
+        return False
+    if expected != ct.sizeof(_ProgressEvent):
+        logging.warning(
+            "[xiaoneng_director Tela] progress event ABI mismatch (%d vs %d); "
+            "live preview disabled for this run",
+            expected,
+            ct.sizeof(_ProgressEvent),
+        )
+        return False
+    return True
 
 
 def _copy(ptr, count: int) -> np.ndarray:
@@ -196,20 +312,248 @@ def _encode_option(key: str, value: Any, *, utf8_paths: bool = True) -> bytes:
     return f"{key}={value}".encode("utf-8")
 
 
+class TelaAccelConfig:
+    """Tela's *native* acceleration switches (no extra LoRA, sampler unchanged).
+
+    Tela ships its own optimisations that are the true equivalents of the
+    ComfyUI-side accelerator nodes:
+
+    ==========================  ==================================
+    Tela native                 ComfyUI-side counterpart
+    ==========================  ==================================
+    ``spark``                   BlockSparseAttention
+    ``step-cache``              TeaCache
+    ``reuse`` / ``ref-cache``   (no ComfyUI equivalent)
+    ``cuda-graph``              (no ComfyUI equivalent)
+    ==========================  ==================================
+
+    The ComfyUI-side patches are Python-level hooks that only fire inside
+    ComfyUI's PyTorch sampling loop; Tela renders inside its own C++/CUDA
+    engine and never enters that loop, so those patches are dead code on the
+    Tela path.  Enabling the native switches is what actually accelerates a
+    Tela render.
+
+    Every switch is optional and can be turned off again, so a run can be
+    compared with and without the acceleration.
+    """
+
+    __slots__ = (
+        "enabled",
+        "spark",
+        "spark_topk",
+        "spark_warmup",
+        "step_cache",
+        "step_cache_thresh",
+        "reuse",
+        "ref_cache",
+        "cuda_graph",
+        "dit_quant",
+        "text_quant",
+        "preview",
+    )
+
+    def __init__(
+        self,
+        *,
+        enabled: bool = True,
+        spark: bool = True,
+        spark_topk: float = 0.2,
+        spark_warmup: float = 0.2,
+        step_cache: str = "tea",
+        step_cache_thresh: float = 0.22,
+        reuse: bool = True,
+        ref_cache: str = "auto",
+        cuda_graph: bool = True,
+        dit_quant: str = "int8",
+        text_quant: str = "int8",
+        preview: str = "auto",
+    ):
+        self.enabled = bool(enabled)
+        self.spark = bool(spark)
+        self.spark_topk = float(spark_topk)
+        self.spark_warmup = float(spark_warmup)
+        self.step_cache = str(step_cache or "off")
+        self.step_cache_thresh = float(step_cache_thresh)
+        self.reuse = bool(reuse)
+        self.ref_cache = str(ref_cache or "off")
+        self.cuda_graph = bool(cuda_graph)
+        # NOTE: an explicitly empty quantisation string must stay empty — it is
+        # how :meth:`off` asks Tela to fall back to its own default precision.
+        # Using ``or "int8"`` here would silently rewrite it and defeat the
+        # "legacy option list verbatim" contract.
+        self.dit_quant = "int8" if dit_quant is None else str(dit_quant)
+        self.text_quant = "int8" if text_quant is None else str(text_quant)
+        self.preview = "auto" if preview is None else str(preview)
+
+    @classmethod
+    def off(cls) -> "TelaAccelConfig":
+        """The legacy behaviour: no native acceleration at all.
+
+        The preview stays off here so a caller that explicitly disables the
+        acceleration gets the exact option list the plugin used before, and the
+        quantisation formats are left unspecified so Tela falls back to its own
+        defaults.
+        """
+        return cls(
+            enabled=False,
+            spark=False,
+            step_cache="off",
+            reuse=False,
+            ref_cache="off",
+            cuda_graph=False,
+            dit_quant="",
+            text_quant="",
+            preview="off",
+        )
+
+    def to_options(self) -> list[tuple[str, Any]]:
+        """Render this config into ``key=value`` engine options.
+
+        ``quant`` is a repeatable key in Tela (``--quant dit=int8 --quant
+        text=int8``); the parser applies each occurrence in turn, so repeating
+        it is exactly what the CLI does.
+
+        The *quantisation format* is deliberately **not** tied to the
+        acceleration master switch: it describes the weights Tela loads, not a
+        speed-up.  Turning the acceleration off must not silently change the
+        DiT/text precision (which would change both the memory footprint and
+        the output), so the quantisation keys stay in place.  ``off()`` clears
+        them explicitly for the callers that want the pre-acceleration option
+        list verbatim.
+
+        ``preview`` is *not* emitted here — it is a single-valued key that
+        :func:`build_engine_options` places at its canonical position, so the
+        option list never carries the same key twice.
+        """
+        options: list[tuple[str, Any]] = []
+        if self.dit_quant:
+            options.append(("quant", f"dit={self.dit_quant}"))
+        if self.text_quant:
+            options.append(("quant", f"text={self.text_quant}"))
+        if not self.enabled:
+            return options
+        if self.spark:
+            options.append(("spark", "on"))
+            options.append(("spark-topk", f"{self.spark_topk:g}"))
+            options.append(("spark-warmup", f"{self.spark_warmup:g}"))
+        else:
+            options.append(("spark", "off"))
+        if self.step_cache and self.step_cache != "off":
+            options.append(("step-cache", self.step_cache))
+            if self.step_cache in ("tea", "reuse+tea", "taylor", "reuse+taylor"):
+                options.append(("step-cache-thresh", f"{self.step_cache_thresh:g}"))
+        if self.reuse:
+            options.append(("reuse", "on"))
+        if self.ref_cache and self.ref_cache != "off":
+            options.append(("ref-cache", self.ref_cache))
+        if self.cuda_graph:
+            options.append(("cuda-graph", "auto"))
+        return options
+
+    def describe(self) -> str:
+        """One-line human summary, used in the engine-decision log."""
+        if not self.enabled:
+            return "Tela 原生加速=关闭"
+        parts = []
+        if self.spark:
+            parts.append(f"Spark(topk={self.spark_topk:g},warmup={self.spark_warmup:g})")
+        if self.step_cache and self.step_cache != "off":
+            parts.append(f"step-cache={self.step_cache}")
+        if self.reuse:
+            parts.append("reuse")
+        if self.ref_cache and self.ref_cache != "off":
+            parts.append(f"ref-cache={self.ref_cache}")
+        if self.cuda_graph:
+            parts.append("cuda-graph")
+        parts.append(f"quant={self.dit_quant}")
+        return "Tela 原生加速=" + ("、".join(parts) if parts else "无")
+
+
+def accel_config_from_plan(plan: Any) -> "TelaAccelConfig":
+    """Read the Tela native-acceleration settings out of a director plan.
+
+    The director UI stores them inside ``timeline`` as ``telaAccel``. Missing
+    or malformed values fall back to the safe defaults rather than raising —
+    an unknown key must never break a render.
+    """
+    try:
+        source = plan.get("source_plan") if isinstance(plan, dict) else None
+        if not isinstance(source, dict):
+            source = plan if isinstance(plan, dict) else {}
+        timeline = source.get("timeline") if isinstance(source.get("timeline"), dict) else source
+        raw = timeline.get("telaAccel")
+    except Exception:
+        raw = None
+    if not isinstance(raw, dict):
+        return TelaAccelConfig()
+    cfg = TelaAccelConfig()
+    try:
+        cfg.enabled = bool(raw.get("enabled", cfg.enabled))
+        cfg.spark = bool(raw.get("spark", cfg.spark))
+        cfg.spark_topk = float(raw.get("sparkTopk", cfg.spark_topk))
+        cfg.spark_warmup = float(raw.get("sparkWarmup", cfg.spark_warmup))
+        cfg.step_cache = str(raw.get("stepCache", cfg.step_cache) or "off").strip().lower()
+        cfg.step_cache_thresh = float(raw.get("stepCacheThresh", cfg.step_cache_thresh))
+        cfg.reuse = bool(raw.get("reuse", cfg.reuse))
+        cfg.ref_cache = str(raw.get("refCache", cfg.ref_cache) or "off").strip().lower()
+        cfg.cuda_graph = bool(raw.get("cudaGraph", cfg.cuda_graph))
+        cfg.dit_quant = str(raw.get("ditQuant", cfg.dit_quant) or "int8").strip().lower()
+        cfg.text_quant = str(raw.get("textQuant", cfg.text_quant) or "int8").strip().lower()
+        cfg.preview = str(raw.get("preview", cfg.preview) or "auto").strip().lower()
+    except (TypeError, ValueError):
+        return TelaAccelConfig()
+    return cfg
+
+
 def build_engine_options(
     checkpoint: str | Path,
     sampler_name: str,
     loras: tuple[tuple[str, float, str], ...] = (),
+    accel: "TelaAccelConfig | None" = None,
 ) -> list[tuple[str, Any]]:
+    """Build the option list handed to ``tela_open``.
+
+    The C API parses these with the very same parser the CLI uses
+    (``parse_c_options`` → ``parse_with_auto_preset``), so every ``--flag``
+    from the Tela docs is available here as a ``key=value`` pair.
+
+    ``accel`` turns Tela's *native* acceleration on. These are pure runtime
+    optimisations — no extra LoRA and no change to the sampler:
+
+    * ``spark``         — Spark-H3 block-sparse attention (H3 specific)
+    * ``step-cache``    — cross-step x0 reuse (``tea`` / ``liteca`` / …)
+    * ``reuse``         — block-level KV reuse across steps
+    * ``ref-cache``     — source-KV caching for repeated references
+    * ``cuda-graph``    — static-shape CUDA Graph capture/replay
+    * ``quant``         — explicit quantisation format (default ``dit=int8``)
+
+    The sampler is deliberately left untouched: SelfLift splits the sigma
+    schedule between the low-res and high-res pass, and only 0-history
+    solvers (``euler``, ``piflow``, ``lcm``, ``res_2s``,
+    ``euler_ancestral``) can resume from an arbitrary sigma.
+
+    ``preview`` sits at index 1, exactly where the plugin has always put it.
+    Tela's own live preview feeds the director's monitor panel through the
+    native progress callback (``TELA_STAGE_STEP_X0``); with ``preview=auto``
+    the engine keeps a decoded RGB frame buffer per step. The previous
+    ``preview=off`` default is what silently killed the in-flight preview.
+    """
+    accel = accel if accel is not None else TelaAccelConfig.off()
     options: list[tuple[str, Any]] = [
         ("checkpoint", checkpoint),
-        ("preview", "off"),
+        # The preview is a *monitoring* feature, not an acceleration: the
+        # low-resolution "低清视频监看" panel only shows frames while Tela
+        # keeps a decoded RGB buffer alive.  It therefore must NOT follow the
+        # acceleration master switch — switching the acceleration off for an
+        # A/B comparison used to kill the live preview again.
+        ("preview", accel.preview),
         ("sampler", sampler_name),
         ("lora", "none"),
     ]
     for lora_path, strength, mode in loras:
         resolved_mode = "branch" if str(mode) == "auto" else str(mode)
         options.append(("lora", (lora_path, float(strength), resolved_mode)))
+    options.extend(accel.to_options())
     return options
 
 
@@ -218,15 +562,24 @@ def open_director_engine(
     checkpoint: str | Path,
     sampler_name: str,
     loras: tuple[tuple[str, float, str], ...] = (),
+    accel: "TelaAccelConfig | None" = None,
 ) -> DirectorEngine:
-    """Open a Tela DirectorEngine, auto-promoting ``auto`` LoRAs from ``branch`` to ``fold`` if Tela requires it."""
+    """Open a Tela DirectorEngine, auto-promoting ``auto`` LoRAs from ``branch`` to ``fold`` if Tela requires it.
+
+    ``accel`` enables Tela's *native* acceleration (Spark / step-cache /
+    reuse / ref-cache / cuda-graph). It is a pure runtime optimisation: no
+    extra LoRA is downloaded and the sampler is left untouched.
+    """
     auto_indices = {i for i, (_, _, mode) in enumerate(loras) if mode == "auto"}
     resolved: list[tuple[str, float, str]] = [
         (p, float(s), "branch" if m == "auto" else str(m)) for p, s, m in loras
     ]
     while True:
         try:
-            return DirectorEngine(library, build_engine_options(checkpoint, sampler_name, tuple(resolved)))
+            return DirectorEngine(
+                library,
+                build_engine_options(checkpoint, sampler_name, tuple(resolved), accel),
+            )
         except RuntimeError as exc:
             err = str(exc)
             if "requires :fold" not in err or not auto_indices:
@@ -239,8 +592,8 @@ def open_director_engine(
             for idx in to_promote:
                 p, s, _ = resolved[idx]
                 resolved[idx] = (p, s, "fold")
-                logging.info(
-                    "[TimelineDirector Tela] auto-switched LoRA %s from branch to fold (DiT adapter override)",
+                logging.warning(
+                    "[xiaoneng_director Tela] auto-switched LoRA %s from branch to fold (DiT adapter override)",
                     Path(p).name,
                 )
 
@@ -350,14 +703,14 @@ def install_builtin_lora_tracker() -> None:
                     if lora_path and os.path.isfile(lora_path):
                         record_tela_lora(model, result[0], lora_path, float(strength_model), mode="auto")
             except Exception as exc:
-                logging.debug("[TimelineDirector Tela] built-in LoRA tracking skipped: %s", exc)
+                logging.debug("[xiaoneng_director Tela] built-in LoRA tracking skipped: %s", exc)
             return result
 
         _tracked_load_lora._timeline_director_tela_wrapped = True  # type: ignore[attr-defined]
         comfy_nodes.LoraLoader.load_lora = _tracked_load_lora
         _BUILTIN_LORA_TRACKER_INSTALLED = True
     except Exception as exc:
-        logging.debug("[TimelineDirector Tela] could not attach built-in LoRA tracker: %s", exc)
+        logging.debug("[xiaoneng_director Tela] could not attach built-in LoRA tracker: %s", exc)
 
 
 def tela_disabled() -> bool:
@@ -401,7 +754,7 @@ def find_director_library() -> Path | None:
                 found = cand.resolve()
                 break
         except OSError as exc:
-            logging.debug("[TimelineDirector Tela] failed to probe %s: %s", cand, exc)
+            logging.debug("[xiaoneng_director Tela] failed to probe %s: %s", cand, exc)
             continue
     _RESOLVED_LIB_CACHE = (env_override, found)
     return found
@@ -442,6 +795,29 @@ class DirectorEngine:
         if self._fn_free_vram is not None:
             self._fn_free_vram.restype = ct.c_int
             self._fn_free_vram.argtypes = [ct.c_void_p]
+        # Optional live-progress API. Present since Tela ABI v2; older builds
+        # simply lack it and we fall back to the old "push once at the end" mode.
+        self._fn_set_progress = getattr(dll, f"{prefix}_set_progress", None)
+        self._fn_progress_event_bytes = getattr(dll, f"{prefix}_progress_event_bytes", None)
+        self._fn_get_preview_frames = getattr(dll, f"{prefix}_get_preview_frames", None)
+        self._progress_callback = None
+        self._progress_ctx = None
+        if self._fn_set_progress is not None:
+            self._fn_set_progress.restype = None
+            self._fn_set_progress.argtypes = [ct.c_void_p, _PROGRESS_FN, ct.c_void_p]
+        if self._fn_progress_event_bytes is not None:
+            self._fn_progress_event_bytes.restype = ct.c_size_t
+            self._fn_progress_event_bytes.argtypes = []
+        if self._fn_get_preview_frames is not None:
+            self._fn_get_preview_frames.restype = ct.c_int
+            self._fn_get_preview_frames.argtypes = [
+                ct.c_void_p,
+                ct.POINTER(ct.POINTER(ct.c_uint8)),
+                ct.POINTER(ct.c_int),
+                ct.POINTER(ct.c_int),
+                ct.POINTER(ct.c_int),
+                ct.POINTER(ct.c_float),
+            ]
         if self._fn_inputs_bytes() != ct.sizeof(_Inputs) or self._fn_outputs_bytes() != ct.sizeof(_Outputs):
             raise RuntimeError("Incompatible Tela ABI")
         items = options.items() if isinstance(options, dict) else options
@@ -451,6 +827,78 @@ class DirectorEngine:
         if not self.handle:
             err = self._fn_error(None)
             raise RuntimeError(err.decode("utf-8", "replace") if err else f"Tela {prefix}_open failed")
+
+    def supports_progress(self) -> bool:
+        """True when the loaded Tela build exposes the live progress callback."""
+        return bool(self._fn_set_progress is not None and self._fn_progress_event_bytes is not None)
+
+    def set_progress_callback(self, callback) -> bool:
+        """Install a live progress callback.
+
+        ``callback`` receives a :class:`_ProgressEvent`.  Returns False (and
+        installs nothing) when the loaded Tela build has no progress API or
+        when its ``tela_progress_event`` layout differs from ours — in that
+        case the caller keeps the legacy behaviour of reporting progress only
+        after the block finished.
+        """
+        if not self.supports_progress():
+            return False
+        try:
+            expected = int(self._fn_progress_event_bytes())
+        except Exception:
+            return False
+        if not progress_abi_matches(expected):
+            return False
+
+        def _trampoline(_ctx, event_ptr):
+            try:
+                if not event_ptr:
+                    return
+                callback(event_ptr.contents)
+            except Exception as exc:  # a broken callback must not kill the render
+                logging.debug("[xiaoneng_director Tela] progress callback failed: %s", exc)
+
+        self._progress_callback = _PROGRESS_FN(_trampoline)
+        self._progress_ctx = ct.c_void_p(0)
+        try:
+            self._fn_set_progress(self.handle, self._progress_callback, self._progress_ctx)
+        except Exception as exc:
+            logging.warning("[xiaoneng_director Tela] could not install progress callback: %s", exc)
+            self._progress_callback = None
+            return False
+        return True
+
+    def preview_frames(self) -> tuple[np.ndarray | None, float]:
+        """Fetch the engine-owned RGB24 preview buffer of the current step.
+
+        Returns ``(frames, fps)`` where ``frames`` is a ``(n, h, w, 3)`` uint8
+        array, or ``(None, 0.0)`` when no preview is available.
+        """
+        if self._fn_get_preview_frames is None or not self.handle:
+            return None, 0.0
+        rgb = ct.POINTER(ct.c_uint8)()
+        frame_count = ct.c_int(0)
+        width = ct.c_int(0)
+        height = ct.c_int(0)
+        fps = ct.c_float(0.0)
+        try:
+            rc = self._fn_get_preview_frames(
+                self.handle, ct.byref(rgb), ct.byref(frame_count),
+                ct.byref(width), ct.byref(height), ct.byref(fps),
+            )
+        except Exception:
+            return None, 0.0
+        if rc != 0 or not rgb or frame_count.value <= 0 or width.value <= 0 or height.value <= 0:
+            return None, 0.0
+        count = int(frame_count.value) * int(width.value) * int(height.value) * 3
+        try:
+            buffer = ct.string_at(rgb, count)
+        except Exception:
+            return None, 0.0
+        array = np.frombuffer(buffer, dtype=np.uint8).reshape(
+            int(frame_count.value), int(height.value), int(width.value), 3
+        )
+        return array, float(fps.value)
 
     def __enter__(self) -> DirectorEngine:
         return self
@@ -529,6 +977,48 @@ def _extract_checkpoint_path(model: Any) -> str | None:
     return path_str
 
 
+def _tela_accel_whitelist_enabled() -> bool:
+    """Whether known ComfyUI accelerator patches may pass the Tela gate."""
+    return os.environ.get(_TELA_STRICT_ACCEL_ENV, "0").strip().lower() not in (
+        "1", "true", "yes", "on"
+    )
+
+
+def _is_known_teacache_wrapper(value: Any) -> bool:
+    """TeaCache tags its unet wrapper so Tela can safely ignore it."""
+    return bool(getattr(value, _TEACACHE_WRAPPER_FLAG, False))
+
+
+def _is_known_block_sparse_patches(patches_replace: Any, model: Any) -> bool:
+    """True only if every replacement patch is the tag-free block-sparse H3 patch.
+
+    BlockSparseAttention installs ``patches_replace["dit"][("double_block", i)]``
+    for every H3 block and marks its callbacks with the ``block_sparse_attention``
+    key. If any other patch name/block is present, we refuse the whitelist so an
+    unknown patch can never slip through.
+    """
+    if not isinstance(patches_replace, dict) or not patches_replace:
+        return False
+    for name, block_map in patches_replace.items():
+        if name != _BLOCK_SPARSE_PATCH_NAME or not isinstance(block_map, dict):
+            return False
+        for block_key in block_map.keys():
+            if not (
+                isinstance(block_key, tuple)
+                and len(block_key) >= 2
+                and block_key[0] == _BLOCK_SPARSE_BLOCK_NAME
+            ):
+                return False
+    callbacks = getattr(model, "callbacks", None) or {}
+    for group_map in callbacks.values():
+        if not isinstance(group_map, dict):
+            continue
+        for key in group_map.keys():
+            if key != _BLOCK_SPARSE_CALLBACK_KEY and key != _DRIFT_CONTROL_KEY:
+                return False
+    return True
+
+
 def check_tela_eligibility(
     model: Any,
     positive: Any,
@@ -562,8 +1052,16 @@ def check_tela_eligibility(
         return None, None, "model has untracked weight or object patches"
 
     options = getattr(model, "model_options", None) or {}
+    allow_known_accel = _tela_accel_whitelist_enabled()
+    teacache_wrapper = options.get("model_function_wrapper")
+    if teacache_wrapper:
+        if not (allow_known_accel and _is_known_teacache_wrapper(teacache_wrapper)):
+            return None, None, "model_options has model_function_wrapper"
+        logging.warning(
+            "[xiaoneng_director Tela] allowing tagged TeaCache model_function_wrapper "
+            "(dead code on the C++ Tela path)"
+        )
     for unsupported in (
-        "model_function_wrapper",
         "sampler_cfg_function",
         "sampler_post_cfg_function",
         "sampler_pre_cfg_function",
@@ -589,7 +1087,17 @@ def check_tela_eligibility(
         return None, None, f"model has unsupported wrappers ({group_key})"
 
     t_opts = options.get("transformer_options") or {}
-    if t_opts.get("patches_replace") or t_opts.get("patches"):
+    patches_replace = t_opts.get("patches_replace")
+    if patches_replace:
+        if not (
+            allow_known_accel and _is_known_block_sparse_patches(patches_replace, model)
+        ):
+            return None, None, "model has transformer_options patches"
+        logging.warning(
+            "[xiaoneng_director Tela] allowing tagged BlockSparse dit/double_block patches "
+            "(dead code on the C++ Tela path)"
+        )
+    if t_opts.get("patches"):
         return None, None, "model has transformer_options patches"
 
     sampler_name = _resolve_sampler_name(sampler)
@@ -823,6 +1331,148 @@ def unload_comfy_vram() -> None:
     comfy.model_management.soft_empty_cache()
 
 
+class TelaProgressBridge:
+    """Bridges Tela's native progress callback to the director's live preview.
+
+    Tela renders the whole block inside its C++ engine, so from ComfyUI's point
+    of view the run looked like a single blocking call: the "低清视频监看"
+    panel stayed empty until the block had finished.  Tela however exposes
+    ``tela_set_progress`` (per-step stage events) and
+    ``tela_get_preview_frames`` (the engine-owned RGB24 buffer of the current
+    step).  This bridge registers that callback and turns every
+    ``TELA_STAGE_STEP_X0`` event into a live preview push plus a stage update,
+    so the Tela path behaves like the native ComfyUI path.
+
+    The bridge is entirely best-effort: any failure degrades to the old
+    "report at the end" behaviour instead of failing the render.
+    """
+
+    def __init__(
+        self,
+        *,
+        segment: int = 0,
+        segment_total: int = 0,
+        preview_every: int = 1,
+        stage: str = "",
+        engine: str = "tela",
+    ):
+        self.segment = int(segment)
+        self.segment_total = int(segment_total)
+        self.preview_every = max(1, int(preview_every or 1))
+        self.stage = str(stage)
+        self.engine = str(engine)
+        self.preview_frames_sent = 0
+        self.last_stage = ""
+        self._engine: "DirectorEngine | None" = None
+        self._installed = False
+
+    # -- installation -------------------------------------------------
+    def install(self, engine: "DirectorEngine") -> bool:
+        """Register the native callback on ``engine``. Returns True on success."""
+        self._engine = engine
+        # Guard the ABI before touching the callback: the event struct is
+        # passed by pointer into C, so a layout mismatch would read garbage.
+        getter = getattr(engine, "_fn_progress_event_bytes", None)
+        if getter is None:
+            logging.warning(
+                "[xiaoneng_director Tela] live preview unavailable "
+                "(Tela build has no progress API); preview will be pushed at stage end"
+            )
+            self._installed = False
+            return False
+        try:
+            expected = int(getter())
+        except Exception:
+            expected = -1
+        if not progress_abi_matches(expected):
+            self._installed = False
+            return False
+        try:
+            self._installed = bool(engine.set_progress_callback(self._on_progress))
+        except Exception as exc:
+            logging.warning("[xiaoneng_director Tela] progress bridge install failed: %s", exc)
+            self._installed = False
+        if not self._installed:
+            logging.warning(
+                "[xiaoneng_director Tela] live preview unavailable "
+                "(no progress API or ABI mismatch); preview will be pushed at stage end"
+            )
+        return self._installed
+
+    def close(self) -> None:
+        if self._engine is not None and self._installed:
+            try:
+                self._engine.set_progress_callback(None)
+            except Exception:
+                pass
+        self._installed = False
+        self._engine = None
+
+    # -- callback -----------------------------------------------------
+    def _on_progress(self, event: Any) -> None:
+        try:
+            stage_id = int(event.stage)
+        except Exception:
+            return
+        stage_name = _STAGE_NAMES.get(stage_id, str(stage_id))
+        self.last_stage = stage_name
+        try:
+            step = int(event.step)
+            steps = int(event.steps)
+        except Exception:
+            step, steps = 0, 0
+
+        if stage_id == TELA_STAGE_STEP_X0:
+            self._push_preview(step, steps)
+            self._push_stage(step, steps)
+        elif stage_id in (TELA_STAGE_ENCODE_START, TELA_STAGE_SAMPLE_START):
+            self._push_stage(-1, steps)
+
+    def _push_stage(self, step: int, steps: int) -> None:
+        if not self.stage:
+            return
+        try:
+            from . import live_preview as _lp
+
+            _lp.push_stage(
+                segment=self.segment,
+                segment_total=self.segment_total,
+                stage=self.stage,
+                step=max(0, step + 1) if step >= 0 else 0,
+                step_total=max(1, steps),
+                engine=self.engine,
+            )
+        except Exception as exc:
+            logging.debug("[xiaoneng_director Tela] stage push skipped: %s", exc)
+
+    def _push_preview(self, step: int, steps: int) -> None:
+        engine = self._engine
+        if engine is None:
+            return
+        try:
+            frames, fps = engine.preview_frames()
+        except Exception as exc:
+            logging.debug("[xiaoneng_director Tela] preview fetch failed: %s", exc)
+            return
+        if frames is None:
+            return
+        try:
+            from . import live_preview as _lp
+
+            if _lp.push_rgb_preview(
+                frames,
+                segment=self.segment,
+                segment_total=self.segment_total,
+                step=step,
+                total_steps=max(1, steps),
+                fps=fps,
+                preview_every=self.preview_every,
+            ):
+                self.preview_frames_sent += 1
+        except Exception as exc:
+            logging.debug("[xiaoneng_director Tela] preview push skipped: %s", exc)
+
+
 def run_packed_request(
     engine: DirectorEngine,
     request_tensors: dict[str, torch.Tensor],
@@ -866,8 +1516,20 @@ def sample_single_stage_tela(
     sigmas: torch.Tensor,
     seed: int,
     cfg: float = 1.0,
+    progress_segment: int = 0,
+    progress_segment_total: int = 0,
+    preview_every: int = 1,
+    accel: "TelaAccelConfig | None" = None,
 ) -> dict[str, Any] | None:
-    """Run one-stage MiniMax H3 sampling via Tela if eligible; return None to fall back."""
+    """Run one-stage MiniMax H3 sampling via Tela if eligible; return None to fall back.
+
+    When ``progress_segment`` is positive the native Tela progress callback is
+    installed so the "低清视频监看" panel shows live frames during the render
+    instead of only after the block finished.
+
+    ``accel`` turns Tela's native acceleration on (Spark / step-cache /
+    reuse / ref-cache / cuda-graph) — no extra LoRA, sampler untouched.
+    """
     import comfy.model_management
     import comfy.nested_tensor
     import comfy.sample
@@ -875,7 +1537,13 @@ def sample_single_stage_tela(
 
     checkpoint, sampler_name, reason = check_tela_eligibility(model, positive, sampler, cfg=cfg)
     if checkpoint is None or sampler_name is None:
-        logging.info("[TimelineDirector Tela] single-stage fallback to ComfyUI (%s)", reason)
+        logging.warning("[xiaoneng_director Tela] single-stage fallback to ComfyUI (%s)", reason)
+        try:
+            from .self_check import log_engine_decision
+
+            log_engine_decision("auto", "comfyui", reason=f"单阶段回退: {reason}")
+        except Exception:
+            pass
         return None
 
     sigmas_cpu = sigmas.detach().to(device="cpu", dtype=torch.float32).contiguous()
@@ -971,8 +1639,8 @@ def sample_single_stage_tela(
         return None
     total_steps = int(sigmas_cpu.numel()) - 1
     callback = latent_preview.prepare_callback(model, total_steps)
-    logging.info(
-        "[TimelineDirector Tela] single-stage start: steps=%d latent=%s sampler=%s drift=%s loras=%d checkpoint=%s",
+    logging.warning(
+        "[xiaoneng_director Tela] single-stage start: steps=%d latent=%s sampler=%s drift=%s loras=%d checkpoint=%s",
         total_steps,
         tuple(video_raw.shape),
         sampler_name,
@@ -982,14 +1650,38 @@ def sample_single_stage_tela(
     )
 
     unload_comfy_vram()
+    bridge = None
     try:
-        with open_director_engine(library, checkpoint, sampler_name, loras) as engine:
+        with open_director_engine(library, checkpoint, sampler_name, loras, accel) as engine:
+            if int(progress_segment) > 0:
+                try:
+                    from . import live_preview as _lp
+
+                    bridge = TelaProgressBridge(
+                        segment=int(progress_segment),
+                        segment_total=int(progress_segment_total),
+                        preview_every=int(preview_every or 1),
+                        stage=_lp.STAGE_LOW_SAMPLE,
+                        engine="tela",
+                    )
+                    bridge.install(engine)
+                except Exception as exc:
+                    logging.warning("[xiaoneng_director Tela] live preview bridge skipped: %s", exc)
+                    bridge = None
             video_np, audio_np, _, _ = run_packed_request(engine, request, tag="single")
     except comfy.model_management.InterruptProcessingException:
         raise
     except Exception as exc:
-        logging.warning("[TimelineDirector Tela] single-stage runtime fallback to ComfyUI: %s", exc)
+        logging.warning("[xiaoneng_director Tela] single-stage runtime fallback to ComfyUI: %s", exc)
         return None
+    finally:
+        if bridge is not None:
+            bridge.close()
+            if bridge.preview_frames_sent:
+                logging.warning(
+                    "[xiaoneng_director Tela] live preview pushed %d frame(s) during single-stage render",
+                    bridge.preview_frames_sent,
+                )
 
     video_out = latent_format.process_out(torch.from_numpy(video_np).reshape(video_raw.shape))
     out_streams = [video_out]
@@ -1009,7 +1701,7 @@ def sample_single_stage_tela(
         device=comfy.model_management.intermediate_device(),
         dtype=comfy.model_management.intermediate_dtype(),
     )
-    logging.info("[TimelineDirector Tela] single-stage complete")
+    logging.warning("[xiaoneng_director Tela] single-stage complete")
     return result
 
 

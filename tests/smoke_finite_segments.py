@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import importlib.util
 import sys
 import types
@@ -177,8 +178,12 @@ def main():
 
     encoders = sorted(by_type["MiniMaxH3TimelineEncoder"])
     assert [node[1]["plan"]["prompt_index"] for node in encoders] == [1, 2, 3]
-    assert [len(node[1]["plan"]["timeline"]["images"]) for node in encoders] == [2, 1, 1]
-    assert [len(node[1]["plan"]["timeline"]["audios"]) for node in encoders] == [1, 1, 0]
+    # AIMixer merge_indexed_refs semantics: a segment bin overrides the matching
+    # slots of the independent library; every slot the segment did not occupy
+    # keeps its independent asset.  The library holds 2 images (p1, p2) and 2
+    # audios (a1, a2), so every segment ends up with the full library size.
+    assert [len(node[1]["plan"]["timeline"]["images"]) for node in encoders] == [2, 2, 2]
+    assert [len(node[1]["plan"]["timeline"]["audios"]) for node in encoders] == [2, 2, 2]
     noises = sorted(by_type["RandomNoise"])
     assert [node[1]["noise_seed"] for node in noises] == [100, 100, 100]
     continuations = sorted(by_type["MiniMaxH3FiniteLatentContinuation"])
@@ -190,7 +195,12 @@ def main():
     assert "accumulated_images" not in finalizers[0][1]
     assert all("accumulated_images" in item[1] for item in finalizers[1:])
     assert all(item[1]["trim_audio_head"] is False for item in finalizers)
-    assert len(by_type["MiniMaxH3FiniteAudioTrimTail"]) == 2
+    # The old double-trim scheme (AudioTrimTail on the accumulated tail) was
+    # replaced by per-segment trimming inside MiniMaxH3SegmentAudioRestore,
+    # so AudioConcat alone joins the segments.
+    assert len(by_type["MiniMaxH3SegmentAudioRestore"]) == 3
+    assert "MiniMaxH3FiniteAudioTrimTail" not in by_type
+    assert len(by_type["AudioConcat"]) == 2
     assert "Drift-Control AV 39-frame" in output[3]
     assert "Soft AV half-cosine release" in output[3]
     assert "all segments use seed 100" in output[3]
@@ -221,7 +231,7 @@ def main():
         ]
         assert all(item["trim_audio_head"] is False for item in drift_finalizers)
         assert sum(
-            node["class_type"] == "MiniMaxH3FiniteAudioTrimTail"
+            node["class_type"] == "AudioConcat"
             for node in drift_output.expand.values()
         ) == 2
         assert f"adapted to {steps} sampling steps" in drift_output[3]
@@ -248,6 +258,54 @@ def main():
             "MiniMaxH3FiniteAudioTrimTail",
         }
     )
+
+    # Engine-linked ComfyUI accelerator stack: the three patches are now
+    # applied in Python inside the plugin (comfyui_accelerators.py), so no
+    # external accelerator nodes appear on the expanded graph for ANY engine.
+    # The engine distinction survives in the segment cache key instead.
+    accel_types = {
+        "MiniMaxH3TeaCache", "PathchSageAttentionKJ", "BlockSparseAttention",
+    }
+    engine_graphs = {}
+    for engine in ("comfyui", "tela", "auto"):
+        engine_plan = copy.deepcopy(finite_plan)
+        engine_plan.setdefault("source_plan", {}).setdefault("timeline", {})["engineForce"] = engine
+        engine_output = finite.MiniMaxH3FiniteSegmentSampler.execute(
+            model=object(), clip=object(), vae=object(), audio_vae=object(),
+            finite_plan=engine_plan, sampler=object(),
+            sigmas=torch.linspace(1.0, 0.0, 9), seed=100,
+            continue_audio_latent=True, ref_image_size="match",
+        )
+        engine_graphs[engine] = {
+            node["class_type"] for node in engine_output.expand.values()
+        }
+        engine_key = finite._segment_cache_key(
+            engine_plan, 0, 100, True, "match", object(), object(),
+            torch.linspace(1.0, 0.0, 9),
+        )
+        engine_graphs[f"{engine}_key"] = engine_key
+    # No engine creates external accelerator nodes any more.
+    for engine in ("comfyui", "tela", "auto"):
+        assert not accel_types.intersection(engine_graphs[engine]), engine
+    # The comfyui engine still differs in its cache key (accelerators on).
+    assert engine_graphs["comfyui_key"] != engine_graphs["tela_key"]
+    assert engine_graphs["comfyui_key"] != engine_graphs["auto_key"]
+
+    # The Python-side accelerator entry points exist and are wired into the
+    # sampler module (pure-Python injection, no graph nodes). Import the
+    # submodule through the package that this smoke test loaded.
+    import importlib
+
+    accel_mod = importlib.import_module(
+        f"{finite.__package__}.comfyui_accelerators"
+    )
+    assert accel_mod is not None, "comfyui_accelerators must be importable inside the package"
+    assert callable(accel_mod.apply_teacache)
+    assert callable(accel_mod.apply_sage_attention)
+    assert callable(accel_mod.apply_block_sparse)
+    assert "comfyui_accelerators" in open(
+        Path(finite.__file__).parent / "minimax_h3_finite_segments.py", encoding="utf-8"
+    ).read()
 
     sample_rate = 16000
     accumulated = {
@@ -329,6 +387,53 @@ def main():
     final_loop = finite.MiniMaxH3FiniteLoopOutput.execute(loop_state)
     assert final_loop[1].shape[0] == merged_loop_images.shape[0]
     assert "Native ComfyUI Loop completed 3" in final_loop[3]
+
+    # Built-in sampler / scheduler orchestration: the sampling stack now lives
+    # inside the director node.  With sampler/sigmas disconnected the node builds
+    # them from sampler_name / scheduler / steps / denoise; an external link
+    # still wins for old workflows.
+    import comfy.model_sampling
+    import comfy.samplers
+
+    class _SamplingStub:
+        def __init__(self):
+            self.model_sampling = comfy.model_sampling.ModelSamplingDiscrete()
+
+        def get_model_object(self, name):
+            return getattr(self, name)
+
+    # 1. built-in builder produces a KSAMPLER and a correct-length sigma schedule
+    builtin_sampler = finite.build_builtin_sampler("euler")
+    assert isinstance(builtin_sampler, comfy.samplers.KSAMPLER)
+    builtin_sigmas = finite.build_builtin_sigmas(_SamplingStub(), "simple", 8, 1.0)
+    assert builtin_sigmas.shape[-1] == 9 and float(builtin_sigmas[-1]) == 0.0
+    # partial denoise keeps the tail of a longer schedule (BasicScheduler semantics)
+    partial_sigmas = finite.build_builtin_sigmas(_SamplingStub(), "simple", 8, 0.5)
+    assert partial_sigmas.shape[-1] == 9
+
+    # 2. schema exposes the new controls and keeps sampler/sigmas optional
+    sampler_inputs = {
+        item.id: item for item in finite.MiniMaxH3FiniteSegmentSampler.define_schema().inputs
+    }
+    assert "sampler_name" in sampler_inputs and "scheduler" in sampler_inputs
+    assert "steps" in sampler_inputs and "denoise" in sampler_inputs
+    assert sampler_inputs["sampler"].optional is True
+    assert sampler_inputs["sigmas"].optional is True
+    assert "euler" in sampler_inputs["sampler_name"].options
+    assert "simple" in sampler_inputs["scheduler"].options
+
+    # 3. execute with disconnected sampler/sigmas builds them internally and runs
+    built_in_output = finite.MiniMaxH3FiniteSegmentSampler.execute(
+        model=_SamplingStub(), clip=object(), vae=object(), audio_vae=object(),
+        finite_plan=finite_plan,
+        sampler_name="euler", scheduler="simple", steps=8, denoise=1.0,
+        sampler=None, sigmas=None, seed=100,
+        continue_audio_latent=True, ref_image_size="match",
+    )
+    built_in_types = [node["class_type"] for node in built_in_output.expand.values()]
+    assert built_in_types.count("SamplerCustomAdvanced") == 3
+    assert built_in_types.count("MiniMaxH3TimelineEncoder") == 3
+
     print("finite planning/sampling smoke test: PASS")
 
 

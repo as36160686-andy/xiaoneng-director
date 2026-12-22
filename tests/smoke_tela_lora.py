@@ -109,7 +109,11 @@ def main() -> None:
         assert th.extract_tela_loras(m2) == expected
 
         # 4. Engine options ordering and encoding.
+        #    Index 0 is the checkpoint, 1 the preview switch, 2 the sampler and
+        #    3 the LoRA placeholder — the layout the plugin has always used.
         opts = th.build_engine_options("C:/models/h3.safetensors", "euler", expected)
+        assert opts[0] == ("checkpoint", "C:/models/h3.safetensors")
+        assert opts[2] == ("sampler", "euler")
         assert opts[3] == ("lora", "none")
         assert opts[4] == ("lora", (str(lora_a.resolve()), 0.8, "branch"))
         assert opts[5] == ("lora", (str(lora_b.resolve()), 0.5, "fold"))

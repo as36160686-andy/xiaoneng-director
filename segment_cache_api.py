@@ -26,7 +26,7 @@ from .minimax_h3_finite_segments import (
     _reset_segment_cache_indexes,
 )
 
-log = logging.getLogger("MiniMaxH3TimelineDirector.CacheAPI")
+log = logging.getLogger("xiaoneng_director.CacheAPI")
 
 SCOPES = ("all", "indexed", "hashed")
 

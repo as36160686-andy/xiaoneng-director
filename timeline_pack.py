@@ -1,4 +1,4 @@
-"""Director Pack import/export for MiniMax H3 Timeline Director.
+"""Director Pack import/export for the MiniMax H3 xiaoneng_director.
 
 Ported from the AIMixer ComfyUI-MiniMaxH3-Director director-pack
 feature: one zip carries the timeline JSON plus every referenced media file,
@@ -7,11 +7,11 @@ between machines or between the two director UIs.
 
 Native pack format (``minimax-h3-timeline-pack``):
     pack.json      format/version/metadata
-    timeline.json  Timeline Director state (file paths are pack-relative)
+    timeline.json  xiaoneng_director state (file paths are pack-relative)
     media/*        copied reference media
 
 Import also accepts the AIMixer ``minimax-h3-director-pack`` format
-(``.mmxpack.zip``) and maps its global/segments fields into Timeline Director.
+(``.mmxpack.zip``) and maps its global/segments fields into xiaoneng_director.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ import folder_paths
 from aiohttp import web
 from server import PromptServer
 
-log = logging.getLogger("MiniMaxH3TimelineDirector.Pack")
+log = logging.getLogger("xiaoneng_director.Pack")
 
 PACK_FORMAT = "minimax-h3-timeline-pack"
 DIRECTOR_PACK_FORMAT = "minimax-h3-director-pack"
@@ -112,7 +112,7 @@ def _legit_guide_frames(requested: Any, maximum: int) -> int:
 
 
 def _media_files(state: dict) -> list[str]:
-    """Collect every media path referenced by a Timeline Director state."""
+    """Collect every media path referenced by a xiaoneng_director state."""
     paths: list[str] = []
     for key in ("videoClips", "images", "audios"):
         for item in (state.get(key) or []) if isinstance(state.get(key), list) else []:
@@ -136,7 +136,7 @@ def _load_media(state: dict, rel: str) -> Path | None:
 
 
 def build_native_pack(state: dict) -> bytes:
-    """Serialize a Timeline Director state + its media into a zip."""
+    """Serialize a xiaoneng_director state + its media into a zip."""
     if not isinstance(state, dict):
         raise ValueError("timeline must be an object")
     data = copy.deepcopy(state)

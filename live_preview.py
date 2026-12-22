@@ -2,7 +2,7 @@
 
 During SelfLift sampling we decode a handful of temporal frames from the live
 ``x0`` (the sampler's clean prediction) straight to a looping animated WebP and
-push it over WebSocket to the timeline director's "低清视频监看" panel.  This
+push it over WebSocket to the xiaoneng_director’s "低清视频监看" panel.  This
 lets the operator see what is being generated during the first (low-resolution)
 steps instead of waiting for the whole segment to be VAEDecoded.
 
@@ -23,7 +23,7 @@ import torch
 import torch.nn as nn
 from PIL import Image, ImageOps
 
-log = logging.getLogger("xiaoneng-director.live_preview")
+log = logging.getLogger("xiaoneng_director.live_preview")
 
 _DEFAULT_TAE_NAME = "taeh3.safetensors"
 _lock = threading.Lock()
@@ -299,6 +299,80 @@ def encode_preview_payload(
     return base64.b64encode(buf.getvalue()).decode("ascii"), "image/webp", first.width, first.height
 
 
+def push_rgb_preview(
+    frames: Any,
+    *,
+    segment: int,
+    segment_total: int,
+    step: int,
+    total_steps: int,
+    fps: float = 0.0,
+    preview_every: int = 1,
+) -> bool:
+    """Push a live low-res preview built from already-decoded RGB24 frames.
+
+    The Tela engine renders inside C++/CUDA and hands us a decoded RGB24
+    buffer (``tela_get_preview_frames``) instead of a latent, so this helper
+    is the RGB counterpart of :func:`push_step_preview`.  ``frames`` is a
+    ``(n, h, w, 3)`` uint8 array.
+
+    Returns True when an event was sent. Never raises: preview is best-effort.
+    """
+    try:
+        import numpy as np
+        from PIL import Image
+
+        array = np.asarray(frames)
+        if array.ndim != 4 or array.shape[0] <= 0 or array.shape[3] != 3:
+            return False
+        preview_every = max(1, int(preview_every or 1))
+        step = int(step)
+        # step is 0-based; always show step 0 so the very first frame is visible.
+        if step % preview_every != 0:
+            return False
+        count = int(array.shape[0])
+        limit = LIVE_PREVIEW_MAX_FRAMES
+        if count > limit:
+            indices = _pick_temporal_indices(count, limit)
+            array = array[indices]
+        images: list[Image.Image] = []
+        for frame in array:
+            images.append(_fit_preview_pil(Image.fromarray(frame), LIVE_PREVIEW_MAX_SIDE))
+        if not images:
+            return False
+        use_fps = int(round(fps)) if fps and fps > 0 else LIVE_PREVIEW_FPS
+        use_fps = max(1, min(LIVE_PREVIEW_FPS * 2, use_fps))
+        image_b64, mime, width, height = encode_preview_payload(
+            images, fps=use_fps, quality=LIVE_PREVIEW_QUALITY
+        )
+        if not image_b64:
+            return False
+        payload = {
+            "segment": int(segment),
+            "segment_total": int(segment_total),
+            "image_b64": image_b64,
+            "mime": mime,
+            "width": int(width),
+            "height": int(height),
+            "fps": use_fps,
+            "live": True,
+            "step": step + 1,
+            "total_steps": int(total_steps),
+        }
+        try:
+            from server import PromptServer
+            srv = PromptServer.instance
+            if srv is not None:
+                srv.send_sync("minimax_h3_timeline_preview", payload, getattr(srv, "client_id", None))
+                return True
+        except Exception as exc:
+            log.debug("Tela live preview WebSocket send skipped: %s", exc)
+        return False
+    except Exception as exc:
+        log.debug("Tela live preview skipped: %s", exc)
+        return False
+
+
 def push_step_preview(
     x0: Any,
     *,
@@ -377,12 +451,15 @@ def push_stage(
     stage: str,
     step: int = 0,
     step_total: int = 0,
+    engine: str = "",
 ) -> bool:
     """Broadcast one generation-stage update to the timeline UI.
 
     ``stage`` is one of the STAGE_* constants. ``step``/``step_total`` describe
     progress within a sampling stage (0/0 for non-step stages such as model
-    load or VAE decode). Never raises: stage reporting is purely cosmetic.
+    load or VAE decode). ``engine`` ("tela" / "comfyui") is optional and, when
+    supplied, drives the director's engine indicator light via the same event.
+    Never raises: stage reporting is purely cosmetic.
     """
     try:
         payload = {
@@ -394,6 +471,8 @@ def push_stage(
             "step": max(0, int(step)),
             "step_total": max(0, int(step_total)),
         }
+        if engine:
+            payload["engine"] = str(engine)
         from server import PromptServer
         srv = PromptServer.instance
         if srv is not None:
@@ -403,4 +482,37 @@ def push_stage(
             return True
     except Exception as exc:
         log.debug("Stage progress broadcast skipped: %s", exc)
+    return False
+
+
+def push_engine(
+    *,
+    engine: str,
+    segment: int = 0,
+    segment_total: int = 0,
+) -> bool:
+    """Broadcast the engine actually in use so the director lights the right lamp.
+
+    The frontend ``setGenProgress`` calls ``setEngine(detail.engine)`` whenever an
+    event carries ``engine``; the lamp is cleared on the ``finish`` event. This
+    helper lets every sampler path (Tela one-stage, SelfLift two-stage, native
+    ComfyUI fallback) announce itself explicitly, independent of stage text.
+    Never raises: indicator reporting is purely cosmetic.
+    """
+    try:
+        payload = {
+            "phase": "engine",
+            "engine": str(engine),
+            "segment": max(0, int(segment)),
+            "segment_total": max(0, int(segment_total)),
+        }
+        from server import PromptServer
+        srv = PromptServer.instance
+        if srv is not None:
+            srv.send_sync(
+                "minimax_h3_timeline_progress", payload, getattr(srv, "client_id", None)
+            )
+            return True
+    except Exception as exc:
+        log.debug("Engine indicator broadcast skipped: %s", exc)
     return False

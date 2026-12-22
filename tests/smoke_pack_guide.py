@@ -1,4 +1,9 @@
-"""Director-pack import: inter-segment guide overlap defaults to 39 frames.
+"""Director-pack import: per-segment guide overlap contract.
+
+Current contract (v0.9.9+): guidance applies only when the pack declares
+``output.continuityEnabled`` AND the segment declares ``continuityFromPrev``;
+the applied window snaps to a legal 5+17n value. With neither flag set the
+import produces hard cuts (no overlap).
 
 Run with ComfyUI's venv python (has aiohttp + torch):
     .venv/Scripts/python.exe tests/smoke_pack_guide.py
@@ -85,25 +90,37 @@ def main():
         ],
     }
 
-    # Default: every seam gets a 39-frame guide overlap.
+    # Default (no continuity flags at all): hard cuts, no overlap. Guidance
+    # requires BOTH the pack master switch and the per-segment flag.
     write(base_src)
     state = m._map_director_pack(tmp, "testid")
     segs = state["segmentConfig"]["segments"]
     assert (segs[0]["startFrame"], segs[0]["endFrame"]) == (0, 124)
-    assert (segs[1]["startFrame"], segs[1]["endFrame"]) == (85, 192)
-    assert (segs[2]["startFrame"], segs[2]["endFrame"]) == (153, 277)
+    assert (segs[1]["startFrame"], segs[1]["endFrame"]) == (124, 231)
+    assert (segs[2]["startFrame"], segs[2]["endFrame"]) == (231, 355)
     seams = [segs[i]["endFrame"] - segs[i + 1]["startFrame"]
              for i in range(len(segs) - 1)]
-    assert seams == [39, 39], seams
-    assert state["guideOverlapFrames"] == 39
+    assert seams == [0, 0], seams
+    assert state["guideOverlapFrames"] == 0
 
-    # Pack-declared overlap wins.
+    # Pack-declared overlap alone is not enough without the master switch.
     src2 = dict(base_src)
     src2["output"] = {"width": 864, "height": 480, "continuityOverlapFrames": 22}
     write(src2)
     state2 = m._map_director_pack(tmp, "testid2")
-    assert state2["segmentConfig"]["segments"][1]["startFrame"] == 102
-    assert state2["guideOverlapFrames"] == 22
+    assert state2["segmentConfig"]["segments"][1]["startFrame"] == 124
+    assert state2["guideOverlapFrames"] == 0
+
+    # Master switch + declared overlap: every non-first seam gets the window.
+    src2b = dict(base_src)
+    src2b["output"] = {
+        "width": 864, "height": 480,
+        "continuityEnabled": True, "continuityOverlapFrames": 22,
+    }
+    write(src2b)
+    state2b = m._map_director_pack(tmp, "testid2b")
+    assert state2b["segmentConfig"]["segments"][1]["startFrame"] == 102
+    assert state2b["guideOverlapFrames"] == 22
 
     # Single segment: no overlap.
     write({"global": {"prompt": "x"}, "output": {},
@@ -118,7 +135,10 @@ def main():
     # (character change from 柳生 to 青狐).
     src4 = {
         "global": {"prompt": "test"},
-        "output": {"width": 864, "height": 480, "continuityOverlapFrames": 22},
+        "output": {
+            "width": 864, "height": 480,
+            "continuityEnabled": True, "continuityOverlapFrames": 22,
+        },
         "segments": [
             {"frameCount": 124, "prompt": "s1", "continuityFromPrev": False},  # first seg
             {"frameCount": 120, "prompt": "s2", "continuityFromPrev": True},   # same char
@@ -141,7 +161,7 @@ def main():
     seams4 = [segs4[i]["endFrame"] - segs4[i + 1]["startFrame"] for i in range(3)]
     assert seams4 == [22, 22, 0], f"Expected [22, 22, 0], got {seams4}"
 
-    print("pack guide overlap: PASS (default 39, override 22, snap, single-seg, per-seg continuityFromPrev)")
+    print("pack guide overlap: PASS (default hard-cut, master gate, override 22, snap, single-seg, per-seg continuityFromPrev)")
 
 
 if __name__ == "__main__":

@@ -4,7 +4,7 @@
 
 A ComfyUI custom node pack that concentrates reference videos, paired source audio, fixed guides and standalone images / audio onto one editable timeline, driving MiniMax H3 to generate segmented videos from a single shot to any length — with **selective run + cache composition**, A/V sync, per-segment progress and low-resolution preview.
 
-- Current version: **0.10.1 (V9.0)**, released 2026-12-21. Full history in [CHANGELOG.md](CHANGELOG.md).
+- Current version: **0.10.4 (V9.0)**, released 2026-12-21. Full history in [CHANGELOG.md](CHANGELOG.md).
 - Companion skill: [xiaoneng-duanju v1.6.59](https://github.com/as36160686-andy/xiaoneng-duanju) — turns a script into eight prompt sets plus a `.mmxpack.zip` director pack that imports into this director.
 - Project positioning: xiaoneng_Director is an independent ComfyUI custom node pack focused on selective-run semantics, A/V sync, timeline segment management, by-slot material merge, drag-reorder and run observability.
 
@@ -31,7 +31,10 @@ A ComfyUI custom node pack that concentrates reference videos, paired source aud
 - **Finite segments continue directly**: the target duration is split into consecutive segments, sampled one after another inside a single ComfyUI execution, then composed. Segments continue directly from the previous segment's AV-latent tail frame, with a Drift-Control dynamic prefix mask and Soft AV audio transition; the overlap region is removed before composition, avoiding the blur and seams of repeated RGB decode/encode round trips.
 - **Long-video digital humans**: standalone audio can be locked to its original source. The waveform is sliced along the timeline and injected through the native AV mask/sigma path, so lip sync stays audio-driven while the final audio track keeps the uploaded recording unchanged.
 - **Two-stage progressive resolution**: 75% low-resolution + 25% high-resolution; later segments carry both the low-res tail frame and high-res context, avoiding repeated resize quality loss. The runtime is bundled — no separate `comfyui-SelfLift` install.
-- **Tela acceleration**: the sampling chain natively supports the Tela engine; single-stage and two-stage sampling accelerate with zero workflow changes, falling back to native ComfyUI automatically when the runtime is missing or an option is unsupported.
+- **Tela acceleration**: the sampling chain natively supports the Tela engine; single-stage and two-stage sampling accelerate with zero workflow changes on the V2 workflow, falling back to native ComfyUI automatically when the runtime is missing or an option is unsupported.
+- **Engine-linked accelerator stack (v0.10.2)**: TeaCache / SageAttention / BlockSparseAttention are orchestrated inside the plugin. They are injected only when Engine = ComfyUI; Tela / Auto runs keep the model clean so `model_function_wrapper` / `patches_replace` cannot disable Tela. Tela and two-stage SelfLift can be enabled together.
+- **Tela accelerator-patch whitelist (v0.10.3)**: even if the browser still submits a cached old workflow (accelerator subgraph not bypassed), the Tela eligibility gate now allows the three known patches (TeaCache / BlockSparse / SageAttention) through instead of falling back to ComfyUI — these patches are dead code under the C++ DLL renderer. Unknown patches are still rejected; set `TIMELINE_DIRECTOR_TELA_STRICT_ACCEL=1` to restore strict mode.
+- **Startup self-check and engine-decision log (v0.10.4)**: on startup the console prints a `[xiaoneng_director] ===== 启动自检 =====` report (plugin version, Tela runtime availability, accelerator-patch whitelist state, installed accelerator nodes, active environment switches). Every engine decision also logs one line — `[xiaoneng_director] 引擎决策（段 x/y）: 选择=auto → 实际=tela | 加速节点齐备 | 原因: ...` — which shares the exact decision with the director's engine indicator light, so "why didn't it use Tela" is answerable at a glance.
 
 ---
 

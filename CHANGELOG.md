@@ -4,6 +4,288 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This project is released under GPL-3.0.
 
+## [0.16.0] - 2026-12-22
+
+### Changed
+
+- **独立软件模式改为「工作台」布局**：不再把面板原样铺满整屏，而是按功能重新编排为三栏工作台，并加上顶部品牌栏。
+  - **左栏 · 素材与分段**：参考图片/参考音频/独立参考视频槽位、分段与提示词编辑。
+  - **中栏 · 主舞台**：工具栏（新建/导入/导出/清理、分段与引导帧操作）、生成设置（引擎、比例、百万像素、选区、二采等）、时间线、选区检查器、低清预览。
+  - **右栏 · 成片与提示词**：成片播放区、提示词标签。
+  - **顶栏**：品牌标识、引擎连接 / 队列状态、「打开 ComfyUI」按钮；窄窗口下次要文字自动收起。
+  - 各区块统一为圆角卡片（深色主题），工具栏与设置栏在窄列内自动换行；窗口 ≤ 800px 时中栏独占一行、左右两栏并排换行，≤ 560px 时全部单栏。
+  - 实现方式不变：仍把已渲染的面板 DOM 搬进外壳（`js/director_standalone.js` 的 `restructure()`，幂等，工作流重载后自动重挂），面板逻辑与交互全部保留。
+
+### Fixed
+
+- **工作台被钉成 840px 宽（右侧大面积留白）**：面板的节点布局逻辑会继续给面板的 DOM 宿主写入 `width / min-width / height !important` 内联样式，面板被搬进工作台后宿主变成了工作台主区域，导致整个工作台被钉在节点宽度。现在挂载时及每次轮询都会清除宿主上的这些内联尺寸（`releaseHostSizing()`），并恢复宿主的滚动与点击能力。
+
+## [0.15.0] - 2026-12-22
+
+### Added
+
+- **方案 3：独立软件模式（EXE 启动器）**：ComfyUI 继续在后台承担生成引擎，用户只看到铺满全屏的「小能导演台」窗口；节点画布、菜单、侧栏全部隐藏。不是 PySide6 原生重写，现有 HTML/JS 面板与全部功能原样复用。
+  - **独立页面 `/xiaoneng-director`**：带品牌的启动画面 + 内嵌 ComfyUI 独立模式 + 引擎连接/队列状态指示 + 掉线提示 + 一键返回 ComfyUI 完整界面。
+  - **全屏面板壳**：新增 `js/director_standalone.js`，自动查找（没有则新建）`MiniMaxH3TimelinePlanner` 节点，将已渲染的导演台 DOM 整体搬进全屏外壳；工作流重载后自动重新挂载。独立模式下时间轴 240px、预览区最高 76vh，宽屏优先。
+  - **启动器 `standalone/launcher/xiaoneng_director.py`**：双击 EXE 后，若引擎未运行则用 ComfyUI 自带的 Python 无窗口后台启动（复用 `start_comfy_vramfix.bat` 的参数），就绪后通过 Edge/Chrome app 模式打开无边框窗口；引擎脱离启动器持续运行。
+  - **已打包 `standalone/launcher/XiaonengDirector.exe`**（约 34 MB，含图标），另有免打包的 `启动小能导演台.bat`。启动器自动向上探测 ComfyUI 根目录；可用同目录 `config.json` 覆盖路径、端口和浏览器。
+  - **冒烟测试**：`tests/smoke_standalone.py` 验证页面路由、页面内容、引擎路径探测与窗口模式。
+
+### Fixed
+
+- 「选区起点 / 参考时长」调整为「选区起点 / 选区终点」，顺序为起点在前、终点在后；终点框现在显示和接受 `起点 + 时长`，写回内部仍保存 duration。
+- 补齐 0.14.0 分辨率选择器与成片播放区遗漏的 13 个中英文词条；本地化冒烟测试通过。
+- 独立软件模式跳过节点高度同步，避免面板被节点尺寸逻辑干扰。
+
+## [0.14.1] - 2026-12-22
+
+### Changed
+
+- 隐藏旧的「生成时长」原生控件，在设置栏内提供生成时长输入，并放在选区起点之前；宽/高原生控件继续隐藏，由比例 + 百万像素选择器驱动。
+
+## [0.14.0] - 2026-12-22
+
+### Added
+
+- **分辨率选择器（移植自 AIMixer/ComfyUI_MiniMaxH3_Director）**：导演台不再手动输入宽/高，改为在设置栏选择「比例 + 百万像素」，宽和高自动计算并对齐到 32 的倍数。
+  - **新增 `js/resolution_selector.mjs`**：8 个比例预设（1:1 方形 / 2:3 竖版照片 / 3:2 横版照片 / 3:4 竖版标准 / 4:3 标准 / 9:16 竖屏 / 16:9 宽屏 / 21:9 超宽）+「自定义」。默认 16:9 @ 0.4 MP = 864×480（官方模板默认）。像素预算范围 0.1–16 MP。公式：`scale=√(MP×1024²/(w比例×h比例))`，宽高各自 `round(dim×scale/32)×32`。
+  - **前端集成**：设置栏新增比例下拉、百万像素输入、自定义宽×高输入与实时分辨率读数。选预设时显示百万像素框，选「自定义」时显示宽×高框。计算结果写回节点 `width`/`height` 控件（后端实际消费的就是这两个控件）。选择持久化到 `timeline_data` 的 `resolution` 字段，随工作流保存/还原。
+  - **旧工作流兼容**：载入时若状态无可用选择，从节点当前 `width`/`height` 反推比例（吸附到 32 后比例会有偏移，故反推用相对容差 `2% + 32/短边`）；预设导入（`applyPresetPayload`）同样按预设宽高重新同步选择器。
+  - **后端兜底**：`MiniMaxH3TimelinePlanner.execute()` 新增 `_resolve_selection_size()`——时间线状态带预设比例时以「比例+百万像素」重算宽高（与前端同一公式的 Python 移植），防止过期的 width/height 控件值覆盖用户选择；自定义/无选择/API 直连时沿用传入宽高。
+  - 39 项前端数学检查 + 41 项后端检查通过（含逐预设×多 MP 的前后端公式一致性验证）。
+
+## [0.13.2] - 2026-12-22
+
+### Changed
+
+- **导演台高级参数隐藏范围扩大**：`MiniMaxH3TimelinePlanner` 的隐藏控件由 13 项增至 18 项——追加 `sampler_name`（采样器）、`scheduler`（调度器）、`steps`（采样步数），以及 `format` 动态下拉的两个子控件 `format.codec`（编解码器）与 `format.codec.encoding`（编码模式）。全部**值保留、照常随工作流序列化**；画布上仍可见的控件仅剩：`width` / `height` / `generation_seconds` / `timeline_data` / 四个模型文件 / `seed` / `live_preview` / `live_preview_every` / `segment_cleanup` / `filename_prefix`。
+- **format 子项前缀匹配**：动态下拉子控件的序列化名为点号嵌套形式，隐藏器改用 `/^format\./` 前缀匹配（`js/director_video_preview.js` 的 `HIDDEN_WIDGET_NAME_PATTERN`），同时覆盖 `format.codec`、`format.codec.encoding` 及潜在的 `format.*.crf`。
+- **400ms 轮询兜底隐藏**：`setupDirectorPreview` 的 `apply()` 轮询中追加幂等隐藏调用，确保用户切换 `format` 选项导致子控件重建后，子控件也在一个轮询周期内重新收起（此前仅依赖 `onNodeCreated` / `onResize` / `onConfigure` 钩子）。
+
+## [0.13.1] - 2026-12-22
+
+### Added
+
+- **导演台成片播放区**：在「低清视频监看」面板右侧新增独立的成片播放区（`.m3td-preview-final`）。渲染完成后（子图 OUTPUT_NODE 的 `executed` 事件按 `display_node` 归并进导演台节点），`onExecuted` 钩子自动把保存的视频放进该播放区并支持自动播放（受 `autoplay` 控件控制）、手动播放/暂停、一键清除；队列结束或新建项目时自动清空。监看栏网格由 2 列改为 3 列（低清监看 / 信息栏 / 成片播放）。
+- **高级参数控件隐藏**：`MiniMaxH3TimelinePlanner` 上 13 个控件默认收起（`denoise`、`continue_audio_latent`、`ref_image_size`、`fps`、`bit_depth`、`color_space`、`format`、`autoplay`、`clean_ram`、`clean_vram`、`sound_mode`、`sound_volume`、`sound_file`），**值保留、照常随工作流序列化**。隐藏器与 `timeline_data` 同样幂等，在 `onNodeCreated` / `onResize` / `onConfigure` 后反复执行（Nodes 2.0 会在布局时重建 DOM 部件）。
+  - 保留可见的控件：`width` / `height` / `generation_seconds` / `timeline_data` / 四个模型文件 / `sampler_name` / `scheduler` / `steps` / `seed` / `live_preview` / `live_preview_every` / `segment_cleanup` / `filename_prefix`。
+  - 实现于 `js/director_video_preview.js` 的 `hideDirectorAdvancedWidgets()`，由 `setupDirectorPreview` 与主扩展的生命周期钩子调用。
+
+## [0.13.0] - 2026-12-22
+
+### Added
+
+- **导演台一站式整合（#11 吸收 #58/#82/#88/#90，画布单插件单节点）**：`MiniMaxH3TimelinePlanner` 升级为「一站式导演台」——在画布上只保留这一个节点即可完成时间线编辑 → 采样 → 保存视频 → 显存清理 → 播放提示音的完整流程，不再需要 `XB_ToolBox` 插件。
+  - **`enable_expand=True` 子图架构**：`execute()` 用 `GraphBuilder` 构建子图 `FiniteSegmentSampler → DirectorSaveVideo → VRAMCleanup → PlaySound` 串行执行。采样器输出（Merged Frames / Merged Audio）经连线喂给内建保存节点；清理与提示音串在保存之后。
+  - **内建保存节点 `MiniMaxH3DirectorSaveVideo`**（`is_output_node=True, is_dev_only=True`）：完整吸收 `XB_SaveVideo` 的保存逻辑（`VideoFromComponents` → 解析容器/编解码/CRF → `resolve_filename_prefix` 日期标记展开 → `folder_paths.get_save_image_path` → `video.save_to` → `ui.PreviewVideo`）。因父节点 `output_ui` 在子图完成时被清空（`execution.py:510`），视频预览挂在子图内这个 OUTPUT_NODE 上，前端按 `display_node` 归并回导演台节点。
+  - **#11 吸收 25 个控件**：采样器 14 项（模型文件/文本编码器/视频 VAE/音频 VAE/采样器/调度器/步数/去噪/种子/续接音频/参考图尺寸/实时预览/预览间隔/段间清理）+ 保存 6 项（文件名前缀/fps/位深/色彩空间/编码格式/自动播放）+ 清理 2 项（内存清理/显存清理）+ 提示音 3 项（模式/音量/文件）。`is_output_node=True` 保证单节点工作流下它进入初始执行列表。
+  - **文件名前缀标记展开移植**：`resolve_filename_prefix` 及配套 `%date:yyyy-MM-dd%` / `%节点名.控件名%` 展开（源自 `XB_ToolBox/libs/xb_paths.py`）内建到导演台模块。
+
+### Changed
+
+- **前端整合（Task #35）**：新增 `js/director_video_preview.js`，吸收 `XB_ToolBox` 的 `xb_video_preview.js` / `xb_preview_restore.js` / `xb_save_video.js` 三个模块——自动播放/悬停出声、节点尺寸钉住（`directorPinnedSize`）、输出记忆与还原（properties + `/history` 双通道）、文件名前缀标记展开。导演台节点 `onNodeCreated` 时挂载预览控制，`onExecuted` 记录输出，`onConfigure` 还原预览。
+  - **提示音钩子扩展**：`js/director_play_sound.js` 现在同时监听 `MiniMaxH3TimelinePlanner`（`display_node` 归并后其 `onExecuted` 触发）与独立的 `MiniMaxH3PlaySound`，控件值从画布节点读取（`sound_mode`/`sound_volume`/`sound_file`）。
+  - **dev-only 节点跳过**：`MiniMaxH3DirectorSaveVideo` 加入 `DEV_ONLY_NODE_NAMES`，`beforeRegisterNodeDef` 直接 return，不出现在画布节点菜单。
+- **工作流 JSON 手术（Task #34）**：`user/default/workflows/0.MiniMax H3导演台.json` 与 `example_workflows/` 同名文件重排为单节点拓扑——删除 #58/#82/#88/#90，#11 的 `widgets_values` 重排为 29 项新控件序列；旧配置（种子 666、段间清理 full、四个模型文件、保存参数、提示音音量等）全部迁移到 #11 的新控件位，零丢失。`MarkdownNote`（#86）按用户裁定保留未动。
+
+### Fixed
+
+- **`copy` 未定义 bug**：`_timeline_for_prompt_index` 中 `copy.deepcopy` 误用裸名（文件内别名为 `_copy`），导致 `#11.execute()` 在空时间线下抛 `NameError`。已修正为 `_copy.deepcopy`。
+
+### Verified
+
+- Python 全链验证：插件加载 36 个节点；`#11` schema（`is_output_node=True`、`enable_expand=True`、29 控件、输出 `VIDEO`）；dry-run 子图四节点（sampler/save_video/cleanup/sound）class_type 全部可解析且注册；`MiniMaxH3DirectorSaveVideo` schema 正确。
+- 前端验证：`director_video_preview.js` / `director_play_sound.js` / `minimax_h3_timeline_director.js` / `segment_windows.mjs` 全部通过 `node --check`。
+- 前端机制实证：核心前端 `executed` 监听器按 `display_node || node` 查找节点（`getNodeByExecutionId`）→ 写 `nodeOutputs[display_node]` → 触发该节点 `onExecuted`，确认子图 OUTPUT_NODE 的预览自动归并到 #11。
+
+## [0.12.0] - 2026-12-22
+
+### Added
+
+- **显存/内存清理与执行提示音整体内建**：新增 `director_utility_nodes.py`，导演台自带两个 utility 节点，画布不再需要 `XB_ToolBox` 的 `XB_VRAM_Cleanup` 与 `comfyui-custom-scripts` 的 `PlaySound|pysssss`。
+  - **`MiniMaxH3VRAMCleanup`**：逐行镜像 `XB_VRAM_Cleanup` 的双布尔语义（`clean_ram` / `clean_vram` 默认全开）与 `any_input` → `any_output` 直通；清理链路完整保留——卸载已加载模型（`unload_all_models`）、`gc.collect()`、`soft_empty_cache()`，并支持 AIMDO 水位重置（`vbars_reset_watermark_limits`）。额外输出 `free_before_mb` / `free_after_mb` 两个 INT，返回中文五维报告（内存 / 显存空闲 / torch 已分配与预留 / 已加载模型数 / aimdo 占用）。
+  - **`MiniMaxH3PlaySound`**：后端为 NOP 节点，`fingerprint_inputs()` 返回 `float("NaN")` 保证每次执行都不命中缓存；`execute()` 直通输入并回 `ui={"a": []}` 触发前端 `onExecuted`。保留 pysssss 的三个控件语义（`mode` = always / on empty queue、`volume`、`file`）。
+  - **前端播放钩子** `js/director_play_sound.js`：以 `XB_ToolBox` 的 `xb_play_sound.js` 为蓝本实现——`Audio` 元素 Map 缓存复用、`app.ui.lastQueueSize` 非数值容错、`audio.currentTime = 0` 支持重复播放、`play()` 的 Promise 拦截失败给出中文提示（浏览器自动播放策略需先与页面交互一次）。
+  - **自带音频资产** `js/assets/notify.mp3`（74396 字节）：经 `/extensions/xiaoneng-director/assets/notify.mp3` 提供服务（ComfyUI `server.py` 的 `web.static` 服务整个插件目录）。`file` 控件可填裸文件名、`子目录/xx.wav` 或 `https://` 完整网址。
+
+### Changed
+
+- **两份示例工作流手术：节点 82 / 88 换为导演台内建节点**：`example_workflows/0.MiniMax H3导演台.json` 与用户 `user/default/workflows/0.MiniMax H3导演台.json` 中——
+  - 节点 82 `XB_VRAM_Cleanup` → `MiniMaxH3VRAMCleanup`，输入改为 `clean_ram`/`clean_vram`/`any_input`，输出改为 `any_output`/`free_before_mb`/`free_after_mb`；
+  - 节点 88 `PlaySound|pysssss` → `MiniMaxH3PlaySound`，输入改为 `any`/`mode`/`volume`/`file`，输出为 `*`；
+  - 两者的位置、尺寸、标题（「提示音📢」）、`pos`/`size` 与全部连线（link 113、link 126）逐字保留；节点 86 `MarkdownNote` 按用户裁定**保留未动**；`last_node_id`(89) 与 `last_link_id`(130) 不变。
+- **画布只剩两个插件**：至此画布上仅需导演台插件（`xiaoneng-director`）+ `XB_ToolBox` 的 `XB_SaveVideo`（外加保留的 `MarkdownNote`）。
+
+### Verified
+
+- 两份工作流完整性校验 **零错误**：无悬挂连线、`last_link_id` 一致、「采样」子图（`2ab34d65-…`，1 inputs / 13 inputs / 15 links）与实例子节点 72 未受波及、未涉及节点逐字节保留。
+- 全量回归：**16 个 Python smoke 测试全部通过**（含新增 `smoke_utility_nodes.py`：schema / 双开关 / NaN 指纹 / 直通 / MB 报告断言）；**10 个 mjs 前端测试 9 PASS**（含新增 `utility_nodes_absorb.test.mjs`：后端类与注册、前端钩子、工作流手术四组断言），`prompt_asset_assignment` 为既有失败（HEAD 中测试期望 `segmentNoteGlobal` 而 JS 用 `segmentNote`，与本改动无关）。
+
+## [0.11.0] - 2026-12-22
+
+### Added
+
+- **模型加载器整体内建进导演台采样节点**：`MiniMaxH3FiniteSegmentSampler` 新增四个自带下拉控件——「模型文件」（`unet_name`，等价 `UNETLoader`）、「文本编码器」（`clip_name`，等价 `CLIPLoader`，H3 用 `minimax` 类型）、「视频 VAE」（`video_vae_name`）、「音频 VAE」（`audio_vae_name`）。扩散模型 / 文本编码器 / VAE 的加载全部收进导演台节点，工作流不再需要任何加载器节点。
+  - 新增 `load_builtin_unet()` / `load_builtin_clip()` / `load_builtin_vae()`：下拉选项在 `define_schema()` 阶段从 `folder_paths` 实时枚举（`diffusion_models` / `text_encoders` / `vae`），默认值按文件名智能挑选（优先含 `minimax`/`h3` 者）。`load_builtin_clip` 走 `comfy.sd.load_clip(clip_type=MINIMAX)`，`load_builtin_vae` 支持 `pixel_space` 伪文件。
+  - **向后兼容**：`model` / `clip` / `vae` / `audio_vae` 四个类型输入改为 `optional`。外部连线优先——旧工作流接了加载器时仍用外部对象；未连线时用内建下拉加载。空下拉给出明确中文 `ValueError` 指引，而非费解的 `FileNotFoundError`。
+  - 采样节点输入槽 17 → 21，与前端 `compressWidgetInputSlots` 按输入数组位置重算 `target_slot` 的序列化契约一致。
+
+### Changed
+
+- **两份示例工作流移除「模型」子图**：`example_workflows/0.MiniMax H3导演台.json` 与用户 `user/default/workflows/0.MiniMax H3导演台.json` 删除「模型」子图定义（`61f46ce8-…`，内含 `UNETLoader`/`CLIPLoader`/`VAELoader`×2）及其顶层实例节点 69、四条 MODEL/CLIP/VAE 连线。「采样」子图外部输入 9 → 13（在 `finite_plan` 后插入四个 COMBO 控件），实例节点 72 同步暴露四个模型下拉并写入原加载器的文件名。子图内连线 `target_slot` 按新输入数组位置重算（seed/live_preview/live_preview_every/segment_cleanup 各 +4），新增四条 `-10→68` 的 COMBO 转发连线。画布上现在只需导演台插件 + `XB_SaveVideo` 两个插件。
+
+### Fixed
+
+- **Python 源文件行尾回归**：本会话若干 Python 写回操作把 13 个 `.py` 文件从 LF 改成了 CRLF（Windows 默认换行），导致 `segment_selective_run.test.mjs` 的 `continue\n` 断言失配。统一归一化回 LF，与 git HEAD 一致；该测试恢复 PASS。
+
+### Verified
+
+- 两份工作流 JSON 通过完整性校验：无悬挂连线（顶层 + 子图 + 实例子节点）、`last_link_id` 一致、未涉及节点（规划器/保存视频/显存清理/备注/提示音）逐字节保留。
+- 全量回归：16 个 Python smoke 测试 + 9 个 mjs 前端测试。`segment_selective_run` 由 FAIL 转 PASS；`prompt_asset_assignment` 为既有失败（HEAD 中测试期望 `segmentNoteGlobal` 而 JS 用 `segmentNote`，与本改动无关）。
+- 内建加载器下拉默认值实测解析到 `E:\models\…` 真实文件，与原「模型」子图加载器控件值逐字一致。
+
+## [0.10.9] - 2026-12-22
+
+### Added
+
+- **采样节点内建编排进导演台**：`MiniMaxH3FiniteSegmentSampler` 新增四个自带控件——「采样器」（`sampler_name`，等价 `KSamplerSelect`，默认 `euler`）、「调度器」（`scheduler`，等价 `BasicScheduler`，默认 `simple`）、「采样步数」（`steps`，默认 8）、「去噪强度」（`denoise`，默认 1.0）。采样栈整体内建进导演台节点，工作流不再需要手动摆 `KSamplerSelect`/`BasicScheduler`。
+  - 新增 `build_builtin_sampler()`（`comfy.samplers.sampler_object`）与 `build_builtin_sigmas()`（逐行复刻 `BasicScheduler.execute`：`denoise<1` 时按 `steps/denoise` 生成完整调度再切片 `[-(steps+1):]`，`denoise<=0` 返回空张量）。
+  - **向后兼容**：原 `sampler`/`sigmas` 输入改为 `optional`。外部连线优先——旧工作流接了 `KSamplerSelect`/`BasicScheduler` 时仍用外部对象；未连线时用内建控件构造。三条采样路径（SelfLift / Tela `MiniMaxH3InternalSampler` / 原生 `SamplerCustomAdvanced`）消费解析后的 sampler/sigmas 不变。
+  - 保留全部生成控制选项：种子（`seed` + `control_after_generate`）、续接音频（`continue_audio_latent`）、参考图尺寸（`ref_image_size`）、低清实时预览（`live_preview`/`live_preview_every`）、段间显存清理（`segment_cleanup`）。
+
+### Changed
+
+- **示例工作流与工作流实例同步内建**：`example_workflows/0.MiniMax H3导演台.json` 与用户 `user/default/workflows/0.MiniMax H3导演台.json` 的「采样」子图移除手动 `KSamplerSelect`(66)/`BasicScheduler`(67) 及其连线，导演台采样节点直接暴露内建控件；同时移除冗余的「加速插件」子图实例（加速已由 `wrap_model_with_comfy_accelerators()` 在 `engineForce=comfyui` 时自动注入），模型改为从「模型」子图直连「采样」子图。子图内连线 `target_slot` 按新输入数组位置重算，与前端 `compressWidgetInputSlots` 的序列化契约一致。
+
+### Fixed
+
+- **`tests/smoke_timeline_segments.py` 两处过时断言**：
+  - `MiniMaxH3FiniteAudioTrimTail==1` 是旧「双裁头」方案遗留，现行方案为 `MiniMaxH3SegmentAudioRestore` 逐段裁头 + `AudioConcat` 拼接；改为断言 `AudioRestore==3`、`TrimTail==0`、`AudioConcat==2`。
+  - 两阶段上采样器 mock 只覆盖了 `get_filename_list`，但 `checkpoint_is_h3_compatible()` 会按 `folder_paths.get_folder_paths` + `os.path.isfile` + safetensors 头查真实磁盘；mock 名改为磁盘上真实存在的 `h3_upscaler_lms_v0.1.safetensors`。
+- **`tests/smoke_pack_guide.py` 契约过时**：断言「默认每缝 39 帧引导」，但 v0.9.9 起引导需同时满足包级 `continuityEnabled` 主开关与段级 `continuityFromPrev`，缺省为硬切；按现行契约改写用例（缺省硬切、仅 overlap 不足、主开关+overlap 生效、逐段 `continuityFromPrev`）。
+
+### Verified
+
+- 全量 16 个 smoke 测试回归通过：`smoke_finite_segments`、`smoke_tela_native_accel`(54)、`smoke_tela_accel_e2e`(29)、`smoke_i18n`、`smoke_tela_whitelist`(9)、`smoke_timeline_segments`、`smoke_pack_guide`、`smoke_drift_control`、`smoke_latent_guide`、`smoke_planner_outputs`、`smoke_presets`、`smoke_self_check`、`smoke_tela_lora`、`smoke_tela_progress_preview`(33)、`smoke_text_to_video`。
+- 内建采样路径实测：`sampler=None`/`sigmas=None` 时正确构图 `3×SamplerCustomAdvanced` + `3×MiniMaxH3TimelineEncoder`；外部显式传参的旧路径不受影响。
+
+## [0.10.8] - 2026-12-22
+
+### Fixed
+
+- **`tests/smoke_finite_segments.py` 三处过时断言修复**（此前遮挡了加速编排断言的执行）：
+  - 第 181 行 `images` 数量期望 `[2,1,1]`、第 182 行 `audios` 期望 `[1,1,0]` 是旧的「段 bin 独占槽位」语义遗留。现行 `_merge_indexed_segment_assets()` 是 AIMixer `merge_indexed_refs` 语义——段 bin 只覆盖同槽位，未占槽位保留库资产；库有 2 图 2 音，故每段合并后都是 `[2,2,2]`/`[2,2,2]`。改为实测值。
+  - 第 198/233 行 `MiniMaxH3FiniteAudioTrimTail` 断言是旧「双裁头」方案遗留：该节点已被 `MiniMaxH3SegmentAudioRestore` 内的逐段裁头对齐取代（见 `minimax_h3_finite_segments.py` 2968-2970 行注释）。改为断言 `AudioConcat` 数量（3 段拼 2 次）与 `AudioRestore` 数量（3 段）。
+  - 修复后第 253-284 行的「引擎驱动 ComfyUI 加速栈」断言得以真正执行并通过：`engineForce=comfyui` 注入三个加速节点、`tela`/`auto` 不注入、缓存键按引擎隔离。
+- **加速注入日志在控制台不可见**：`wrap_model_with_comfy_accelerators()` 的两条 `logging.info` 在 ComfyUI root logger（WARNING 级）下被丢弃，用户看不到「加速已注入/已存在跳过」。改为 `logging.warning`。同类问题一并修复：`selflift_runtime/nodes.py`（7 处）与 `tela_handoff.py`（8 处）中所有用户可见的状态日志（阶段开始/完成、引擎回退、资格放行、预览推送统计）从 `logging.info` 升为 `logging.warning`；`logging.debug` 的逐帧计时/调试明细保持不变。
+
+### Verified
+
+- **三个 ComfyUI 加速节点的运行时可解析性**（此前只是静态核查，本次实测确认）：
+  - `BlockSparseAttention`（ComfyUI 核心 `comfy_extras/nodes_sparse_attention.py`，经 `BlockSparseAttentionExtension` 注册）在 `init_extra_nodes()` 后进入 `NODE_CLASS_MAPPINGS`，`execution.py` 可解析。
+  - `MiniMaxH3TeaCache`（`custom_nodes/ComfyUI-MiniMaxH3-TeaCache`）与 `PathchSageAttentionKJ`（`custom_nodes/comfyui-kjnodes`）经 `load_custom_node()` 加载后均进入 `NODE_CLASS_MAPPINGS`。
+  - `BlockSparseAttention` 的 `DynamicCombo` 扁平点键 `"selection.keep_percent"` 经 `get_finalized_class_inputs()` + `build_nested_inputs()` 正确展开为 `{"keep_percent": 30, "selection": "spark-attn"}`，与 `execute()` 期望的 dict 匹配。
+  - `sageattention` 库已安装（`PathchSageAttentionKJ` 的运行时依赖）。
+
+### Changed
+
+- **「Tela 原生加速」面板隐藏，加速随引擎选择自动切换**（用户裁定）：
+  - 导演台引擎选择框旁的 8 项手动开关（总开关、Spark、Spark 保留比例、跨步缓存、缓存阈值、块级 KV 复用、参考图 KV 缓存、CUDA Graph）全部移除，替换为一行状态标签：引擎选 **Tela/自动** 时显示「Tela 原生加速：自动」，选 **ComfyUI** 时显示「ComfyUI 加速：自动」，悬停可见该方案的具体内容。
+  - 后端分流逻辑本来就是引擎驱动的，本次未改后端：`engineForce=tela`（或 auto 判定走 Tela）→ 8 项原生加速按默认值自动生效；`engineForce=comfyui` → 原生开关自动失效，改由 `wrap_model_with_comfy_accelerators()` 注入 TeaCache + SageAttention + BlockSparseAttention 三个加速插件。
+  - `timeline.telaAccel` 配置块保留：老工作流里的取值依然被读取并作为默认值生效（不破坏已保存的工作流）。
+  - 前端契约测试 `tests/tela_native_accel.test.mjs` 按新语义重写（面板已移除、状态标签随引擎切换）；i18n 中英文字典同步替换为 4 个新键（`accelAutoTela/accelAutoComfy` + 各自 Hint）与切换提示 `accelEngineHint`。
+
+## [0.10.7] - 2026-12-22
+
+### Fixed
+
+- **关闭「原生加速」总开关会连带关掉低清视频监看**: `build_engine_options()` 此前写成 `("preview", accel.preview if accel.enabled else "off")`——把「预览」当成了加速手段。可预览缓冲是 Tela 的**监视功能**（是否保留解码后的 RGB 缓冲），与是否加速无关。关闭总开关本是为了做 A/B 对照，结果把监看面板一起弄没了、无法对比。现在预览与加速总开关**解耦**，`preview` 恒等于用户在面板上选的档位（默认 `auto`）。
+- **关闭「原生加速」总开关会连带丢掉量化格式，DiT/文本精度与 ComfyUI 侧不一致**: `to_options()` 此前以 `if not self.enabled: return []` 开头，把 `quant dit=` / `quant text=` 一并丢弃——但量化格式描述的是**Tela 加载的权重精度**，不是加速手段。丢掉后 Tela 回落到自己的默认精度，显存占用与出片结果都会变，A/B 对照的基准就不成立了。现在量化键**无条件保留**，只由 `TelaAccelConfig.off()` 这个「完全复刻旧行为」的构造器显式清空。
+- **`TelaAccelConfig.__init__` 会把显式的空量化格式回填成 `int8`**: `self.dit_quant = str(dit_quant or "int8")` 中的 `or` 让 `dit_quant=""` 被静默改写成 `"int8"`，导致上面 `off()` 的清空语义完全失效。改为仅在参数为 `None` 时才取默认值，显式空串原样保留。
+- **随附 Tela DLL 不支持 `step-cache=liteca`**（原计划项已撤销）: 用随附 `tela.dll`（`tela_build_v0522`）的**真实解析器**逐键实测，`step-cache` 的合法值域为 `off / reuse / tea / taylor / reuse+tea / reuse+taylor`，报 `step-cache=liteca: off, reuse, tea, taylor, reuse+tea or reuse+taylor`；DLL 字符串表中亦不存在 `liteca`。插件前后端现有的取值列表与 DLL **完全一致**，无需改动。
+
+### Changed
+
+- 版本号升至 `0.10.7`；工作流文件本身无需改动。
+- 测试同步：`tests/smoke_tela_native_accel.py`（54 项）、`tests/smoke_tela_accel_e2e.py`（29 项）新增「关闭总开关后 `preview` 与 `quant` 依然保留、且五个真加速项全部消失」的断言。
+
+## [0.10.6] - 2026-12-22
+
+### Added
+
+- **Tela 原生加速（用户明确方案：只要原生加速，不要 LoRA）**: 新增 `TelaAccelConfig`（`tela_handoff.py`），把 Tela 自带的运行时加速接到引擎选项链上。**不加任何 LoRA，采样器保持 `euler` 不变**——这是 Tela 侧与 ComfyUI 侧三个 Python 加速 patch 等价的真正手段（那三个 patch 只在 ComfyUI 的 PyTorch 采样循环里生效，走 Tela 的 C++ 渲染时是死代码）。
+  - 开启的开关：`spark on` + `spark-topk` + `spark-warmup`（Spark-H3 块稀疏注意力）、`step-cache tea` + `step-cache-thresh`（跨步 x0 缓存，等价于 TeaCache）、`reuse on`（块级 KV 跨步复用）、`ref-cache auto`（参考图 source-KV 缓存）、`cuda-graph auto`（静态形状 CUDA Graph）、`quant dit=int8` + `quant text=int8`。
+  - `quant` 在 Tela 里是**可重复键**（`--quant dit=int8 --quant text=int8`），已用内置 `tela.dll` v0.5.22 的真实解析器实测确认；合并写法 `quant=dit=int8,text=int8` 会被解析器拒绝。
+  - 导演台前端新增「Tela 原生加速」面板（紧邻引擎选择框，planner 视图可见），可逐项开关，总开关关闭时面板置灰。配置随 `timeline.telaAccel` 传入后端，经 `_tela_accel_settings()` 映射到采样节点的 `tela_*` 输入。
+  - 加速生效时引擎决策日志会追加一行摘要（如 `Tela 原生加速=Spark(topk=0.2,warmup=0.2)、step-cache=tea、reuse、ref-cache=auto、cuda-graph、quant=int8`）。
+  - 新增 `tests/smoke_tela_native_accel.py`（51 项检查，含对真实 DLL 解析器的取值域实测）与 `tests/tela_native_accel.test.mjs`（前端面板契约）。
+
+### Fixed
+
+- **Tela 路径「一采/二采过程中不显示预览」的真正根因**: 插件此前给 Tela 传的是 `preview=off`，Tela 因此完全不生成解码后的预览缓冲，`tela_get_preview_frames` 拿不到任何帧——所以即使接上了原生进度回调，画面也推不出来。现在默认改为 `preview=auto`（保留在选项链 index 1 的原位置，与旧版布局一致），预览缓冲随渲染实时更新。加速总开关关闭时仍是 `preview=off`，可一键回退对照。
+
+### Changed
+
+- 版本号升至 `0.10.6`；工作流文件本身无需改动（加速配置走 `timeline_data` 里的 JSON，不新增节点端口）。
+
+## [0.10.5] - 2026-12-22
+
+### Added
+
+- **Tela 原生进度回调与实时预览（问题 2 的根治方案）**: 内置 `tela.dll`（v0.5.22）本就导出 `tela_set_progress` / `tela_progress_event_bytes` / `tela_get_preview_frames`，但插件此前完全没用上——Tela 路径只能「整块阻塞渲染完才推一次预览」，所以「低清视频监看」在一采/二采过程中始终是空的。现在：
+  - `tela_handoff.py` 新增 `_ProgressEvent`（逐字段对齐 Tela 公共头文件 `native/include/tela/engine.h`，`sizeof=200`，运行时用 `tela_progress_event_bytes()` 做 ABI 校验）、`progress_abi_matches()` 守卫、`DirectorEngine.supports_progress()` / `set_progress_callback()` / `preview_frames()`，以及 `TelaProgressBridge` 桥接类。
+  - `live_preview.py` 新增 `push_rgb_preview()`：把 Tela 的 RGB24 引擎缓冲转成 WebP 动图推送到监看面板。
+  - 三条 Tela 路径全部接入：单阶段 Tela、SelfLift 二阶段低清、SelfLift 二阶段高清。渲染过程中按 `TELA_STAGE_STEP_X0` 事件逐步推送画面，`live_preview_every` 间隔语义与 ComfyUI 原生路径一致。
+  - ABI 不匹配时自动降级为「阶段结束时推一次」，绝不崩溃。
+- **等待期进度日志（问题 5）**: 参考图 VAE 编码与提示词 Qwen3-VL 编码是「点击运行 → 第一段进度」之间约 30 秒的静默区。现在逐步打印「正在编码 N 张参考图（VAE）…」「参考图 k/N 已编码为 WxH」「正在编码提示词（Qwen3-VL 文本编码）…」「提示词与参考素材编码完成，开始采样」。日志级别用 `warning`（ComfyUI root logger 停在 WARNING，`info` 会被丢弃）。
+- 新增 `tests/smoke_tela_progress_preview.py`（33 项检查）。
+
+### Fixed
+
+- **引擎指示灯任务结束不熄灭（问题 3）**: 根因是前端 `setGenProgress()` 先命中 `stage === "done"` 的提前 `return`，导致 `phase === "finish"` 分支里的 `setEngine("")` 永远执行不到——后端 finish 事件同时带 `stage="done"`，两条路径撞车。现在把 `phase === "finish"` 判断提到最前，finish 必定清灯；`stage === "done"` 分支也补上清灯。另在 `clearGenProgress()`（队列取消/中断兜底路径）中补 `setEngine("")`。
+- **引擎选项框过小（问题 4）**: 通用 `.m3td-field select` 宽度只有 72px，选中「ComfyUI」时文字显示不全。新增 `.m3td-engine-select { width:112px }` 并挂到 `engineForce` 下拉框上。
+
+### Changed
+
+- 版本号升至 `0.10.5`；工作流与插件行为同步（工作流文件本身无需改动）。
+
+## [0.10.4] - 2026-12-21
+
+### Added
+
+- **启动自检日志**: 插件加载时输出一段自检报告，一眼看清当前能力边界：插件版本、Tela 运行时（是否找到 `tela.dll` 及体积）、加速 patch 白名单状态（启用/严格模式）、ComfyUI 加速节点安装情况、当前生效的环境开关（`TIMELINE_DIRECTOR_DISABLE_TELA` / `TIMELINE_DIRECTOR_TELA_LIB` / `TIMELINE_DIRECTOR_TELA_STRICT_ACCEL` / `TELA_VRAM_BUDGET`）。
+- **引擎决策日志**: 每次引擎决策都会打印「选择 → 实际 → 加速节点状态 → 原因」一行，SelfLift 二阶段与单阶段路径均已接入。该日志与导演台指示灯共用同一判定结果，杜绝「灯与日志说法不一致」。
+- 新增 `self_check.py` 与 `tests/smoke_self_check.py`。
+
+### Changed
+
+- **日志与 logger 名统一为 `xiaoneng_director`**: 全部 Python 日志前缀由 `[TimelineDirector ...]` 改为 `[xiaoneng_director ...]`，logger 名由 `MiniMaxH3TimelineDirector*` 改为 `xiaoneng_director*`，前端 `console.*` 输出同步改名。节点类型名（如 `MiniMaxH3TimelineDirector` / `MiniMaxH3TimelinePlanner`）属 API 标识符，为保证工作流与语言包兼容**保持不变**；上游项目致谢链接按原样保留。
+
+## [0.10.3] - 2026-12-21
+
+### Fixed
+
+- **Tela 资格检查放行已知加速 patch（治本）**: 即使浏览器前端提交了缓存的旧工作流（加速子图仍启用、三个加速节点串在模型链上），`auto` / `tela` 也不再被 `model_function_wrapper` 打断而回退 ComfyUI。`check_tela_eligibility()` 现在精确放行三类带标记的已知 patch：TeaCache 的 `_teacache_wrapper`、BlockSparse 的 `dit/double_block` `patches_replace` + `block_sparse_attention` callback、SageAttention 的 `optimized_attention_override`。Tela 由 C++ DLL 直接 `engine.render()` 渲染，不调用 Python denoiser，这些 patch 在 Tela 路径下是死代码，放行安全；选 ComfyUI 时加速照常生效。
+- **安全网不撤**: 未知 wrapper、未知 patch 名称/块、未知 callback key 仍一律拒绝；新增环境变量 `TIMELINE_DIRECTOR_TELA_STRICT_ACCEL=1` 可恢复旧的严格行为。
+- **验证**: 新增 `tests/smoke_tela_whitelist.py`（9 项用例全过）：放行三类已知 patch、拒绝未知 wrapper/patch/callback、严格模式开关生效。
+
+## [0.10.2] - 2026-12-21
+
+### Added
+
+- **引擎联动的 ComfyUI 加速栈**: 将 TeaCache、PathchSageAttentionKJ、BlockSparseAttention 三个 Python 侧加速节点编排进插件的图展开阶段。仅当导演台 `engineForce=comfyui` 时，按 `TeaCache → SageAttention → BlockSparseAttention` 顺序注入到采样模型链；`tela` / `auto` 一律跳过，使模型不携带 `model_function_wrapper` / `patches_replace`，Tela 资格检查可以通过。有限分段采样器与低显存视频采样器均已接入。
+- **SelfLift + Tela 保持可用**: Tela 路径下模型保持干净，SelfLift 二阶段仍可由 Tela 执行低清 6 步与高清 2 步；加速栈只在 ComfyUI 原生路径生效，两条路径互不干扰。
+
+### Changed
+
+- **工作流升级 V2**: 原工作流中的「加速插件」子图（节点 70）设为 Bypass，模型加载直连采样子图；插件内 `example_workflows/0.MiniMax H3导演台.json` 同步。段缓存键加入 `engine_force` 与 `comfy_accelerators`，避免切换引擎/加速状态后复用旧缓存。
+- **引擎控制界面与状态同步**: `engineForce` 后端接线、Tela/ComfyUI 指示灯、生成阶段进度、Tela 低清预览，以及固定中文「引擎」标签一并纳入本版本。
+- **说明文件**: 新增 `CHANGELOG_ENGINE_6FIX.md`；本版本说明同时覆盖上述引擎相关改动。
+
+### Fixed
+
+- 避免上游旧工作流仍挂着加速子图时与内部注入重复叠加：`_model_has_python_accelerators()` 检测到已有 wrapper/patches 时跳过内部注入。
+
 ## [0.10.1] - 2026-12-21
 
 ### Changed

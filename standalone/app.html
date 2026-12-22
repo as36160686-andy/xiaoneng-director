@@ -1,0 +1,105 @@
+<!doctype html>
+<!--
+  小能导演台 · 独立启动页（Standalone app page）
+  访问 /xiaoneng-director 时由 standalone_app.py 返回本文件。它做三件事：
+    1. 启动期间显示带品牌的启动画面；
+    2. 内嵌 ComfyUI（带 ?xiaoneng_director=1 参数，前端进入独立模式，
+       只显示铺满全屏的导演台面板）；
+    3. 后端掉线时给出提示。
+  修改本文件后刷新即生效。
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>小能导演台</title>
+<style>
+  html,body { margin:0; height:100%; background:#0b0e14; overflow:hidden;
+    font:14px/1.5 Inter,"Segoe UI","Microsoft YaHei",Arial,sans-serif; color:#e9eef8; }
+  #app { position:fixed; inset:0; width:100%; height:100%; border:0; background:#0b0e14; }
+  #splash { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center;
+    gap:14px; background:radial-gradient(900px 500px at 50% 30%,#182031 0%,#0b0e14 70%); transition:opacity .5s; }
+  #splash.hide { opacity:0; pointer-events:none; }
+  .logo { width:72px; height:72px; border-radius:20px; display:flex; align-items:center; justify-content:center;
+    font-size:38px; font-weight:800; color:#0b0e14;
+    background:linear-gradient(135deg,#43d9d1 0%,#477ff0 100%); box-shadow:0 0 40px rgba(71,127,240,.45); }
+  .title { font-size:22px; font-weight:700; letter-spacing:2px; }
+  .sub { font-size:12px; color:#7f8aa0; letter-spacing:3px; }
+  .bar { width:260px; height:4px; border-radius:2px; background:#1e2531; overflow:hidden; }
+  .bar i { display:block; width:40%; height:100%; border-radius:2px; background:linear-gradient(90deg,#43d9d1,#477ff0);
+    animation:slide 1.2s ease-in-out infinite; }
+  @keyframes slide { 0% { transform:translateX(-100%); } 100% { transform:translateX(260%); } }
+  #status { font-size:13px; color:#aab4c8; }
+  #error { display:none; max-width:420px; text-align:center; color:#f3af4e; font-size:13px; }
+  #fallback { display:none; }
+  button { height:32px; padding:0 16px; border-radius:6px; border:1px solid #3b4558; background:#252d3a;
+    color:#dce5f5; font:inherit; cursor:pointer; }
+  button:hover { background:#303a4b; }
+  #offline { position:fixed; left:50%; bottom:22px; transform:translateX(-50%); display:none; padding:8px 16px;
+    border-radius:8px; background:#3a1f25; border:1px solid #a64250; color:#ffd7dc; font-size:13px; }
+</style>
+</head>
+<body>
+<iframe id="app" src="/?xiaoneng_director=1" allow="autoplay; fullscreen; clipboard-read; clipboard-write"></iframe>
+<div id="splash">
+  <div class="logo">导</div>
+  <div class="title">小能导演台</div>
+  <div class="sub">XIAONENG DIRECTOR · MINIMAX H3</div>
+  <div class="bar"><i></i></div>
+  <div id="status">正在连接生成引擎…</div>
+  <div id="error"></div>
+  <button id="fallback" type="button">打开 ComfyUI 完整界面</button>
+</div>
+<div id="offline">与生成引擎的连接已断开，正在等待恢复…</div>
+<script>
+  const frame = document.getElementById("app");
+  const splash = document.getElementById("splash");
+  const status = document.getElementById("status");
+  const errorBox = document.getElementById("error");
+  const fallback = document.getElementById("fallback");
+  const offline = document.getElementById("offline");
+  const started = Date.now();
+  let done = false;
+
+  function finish() {
+    if (done) return;
+    done = true;
+    status.textContent = "界面已就绪";
+    setTimeout(() => splash.classList.add("hide"), 250);
+  }
+  function fail(message) {
+    if (done) return;
+    document.querySelector(".bar").style.display = "none";
+    status.style.display = "none";
+    errorBox.style.display = "block";
+    errorBox.textContent = message;
+    fallback.style.display = "inline-block";
+  }
+  fallback.addEventListener("click", () => { location.href = "/"; });
+
+  window.addEventListener("message", (event) => {
+    if (event?.data?.type === "xiaoneng_director_ready") finish();
+  });
+  frame.addEventListener("load", () => {
+    status.textContent = "正在载入导演台界面…";
+    try { frame.contentWindow.focus(); } catch (_) {}
+  });
+
+  const READY_TIMEOUT_MS = 120000;
+  const readyTimer = setInterval(() => {
+    if (done) { clearInterval(readyTimer); return; }
+    if (Date.now() - started > READY_TIMEOUT_MS) {
+      clearInterval(readyTimer);
+      fail("导演台界面未能载入。请确认 xiaoneng-director 插件已启用，或直接打开 ComfyUI 查看错误信息。");
+    }
+  }, 500);
+
+  setInterval(async () => {
+    try {
+      const response = await fetch("/system_stats", { cache: "no-store" });
+      offline.style.display = response.ok ? "none" : "block";
+    } catch (_) { offline.style.display = "block"; }
+  }, 5000);
+</script>
+</body>
+</html>

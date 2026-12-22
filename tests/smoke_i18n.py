@@ -72,6 +72,16 @@ def main() -> None:
     assert "normalizeState(emptyState())" in javascript
     assert 'brandPlanner: "MiniMax H3 Director"' in javascript
 
+    # Engine selector: "Engine" is pinned to Chinese "引擎" regardless of UI language.
+    for key in ("engineForce", "engineForceAuto", "engineForceTela", "engineForceComfyUI", "engineForceHint"):
+        assert key in en_timeline and key in zh_timeline, f"engine label missing: {key}"
+    assert en_timeline["engineForce"] == "Engine"
+    assert zh_timeline["engineForce"] == "引擎"
+    assert zh_timeline["engineForceAuto"] == "自动"
+    assert 'const TIMELINE_ENGINE_ZH = {' in javascript
+    assert 'engineForce: "引擎"' in javascript
+    assert '...TIMELINE_PINNED_ZH' in javascript
+
     # Segment block label keeps only the drag-to-reorder hint; the redundant
     # "drag edges to resize" hint was removed from all three dictionaries.
     assert zh_timeline["segmentBodyDrag"] == "第{index}段 · 拖动块身排序"

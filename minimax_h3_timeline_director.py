@@ -1,4 +1,4 @@
-"""Backend for the MiniMax H3 Timeline Director node.
+"""Backend for the MiniMax H3 xiaoneng_director node.
 
 The UI stores an edit decision list (EDL) in ``timeline_data``.  At queue time
 this module resolves the current generation selection into H3 references and
@@ -13,7 +13,9 @@ native ``MiniMaxH3AddGuide`` keyframe guides:
 from __future__ import annotations
 
 import asyncio
-import copy
+import copy as _copy
+import datetime as _dt
+import gc
 import hashlib
 import importlib
 import inspect
@@ -24,7 +26,9 @@ import os
 import re
 import subprocess
 import sys
+import time
 import uuid
+from fractions import Fraction
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -36,14 +40,18 @@ from PIL import Image, ImageOps
 
 import folder_paths
 import node_helpers
+from comfy.cli_args import args as comfy_cli_args
 from comfy_api.input_impl import VideoFromFile
 from comfy_api.input import VideoInput
-from comfy_api.latest import io
+from comfy_api.latest import InputImpl, Types, io
+from comfy_api.latest import ui as _api_ui
+from comfy_execution.graph_utils import GraphBuilder
 from comfy_extras import nodes_minimax_h3 as h3_nodes
+from comfy_extras.nodes_video import CreateVideo, SaveVideo
 from server import PromptServer
 
 
-log = logging.getLogger("MiniMaxH3TimelineDirector")
+log = logging.getLogger("xiaoneng_director")
 FPS = 24.0
 MAX_REF_IMAGES = 30
 MAX_REF_VIDEOS = 3
@@ -184,7 +192,7 @@ def _safe_uploaded_path(relative_name: str, kind: str | None = None) -> Path:
     try:
         relative = candidate.relative_to(upload_root)
     except ValueError as exc:
-        raise ValueError("Media is not in the Timeline Director upload folder") from exc
+        raise ValueError("Media is not in the xiaoneng_director upload folder") from exc
     if len(relative.parts) != 1:
         raise ValueError("Only direct uploads can be inspected or previewed")
     if kind is not None and kind not in MEDIA_EXTENSIONS:
@@ -843,7 +851,7 @@ def _timeline_for_prompt_index(
     semantics); all other slots keep the independent assets in upload order.
     """
 
-    result = copy.deepcopy(timeline)
+    result = _copy.deepcopy(timeline)
     config = result.get("segmentConfig")
     if not isinstance(config, dict):
         config = {}
@@ -1172,6 +1180,119 @@ def _parse_timeline(value: str) -> dict[str, Any]:
     return data
 
 
+# ---------------------------------------------------------------------------
+# Resolution selector (port of the frontend js/resolution_selector.mjs).
+#
+# The director node keeps raw ``width``/``height`` inputs so API/graph callers
+# keep working, but the frontend drives them from an aspect preset + a
+# megapixel budget. When the timeline state carries a (non-custom) selection we
+# recompute width/height here too, so a stale/edited width cannot override the
+# user's chosen preset. Custom selections keep the explicit width/height.
+# ---------------------------------------------------------------------------
+
+_RESOLUTION_ASPECTS: tuple[tuple[str, int, int], ...] = (
+    ("1:1 (方形)", 1, 1),
+    ("2:3 (竖版照片)", 2, 3),
+    ("3:2 (横版照片)", 3, 2),
+    ("3:4 (竖版标准)", 3, 4),
+    ("4:3 (标准)", 4, 3),
+    ("9:16 (竖屏)", 9, 16),
+    ("16:9 (宽屏)", 16, 9),
+    ("21:9 (超宽)", 21, 9),
+)
+_DEFAULT_ASPECT_RATIO = "16:9 (宽屏)"
+_CUSTOM_ASPECT_RATIO = "自定义"
+_DEFAULT_MEGAPIXELS = 0.4
+_MIN_MEGAPIXELS = 0.1
+_MAX_MEGAPIXELS = 16.0
+_MINIMAX_CANVAS_MULTIPLE = 32
+
+_ASPECT_RATIO_ALIASES = {
+    "1:1 (Square)": "1:1 (方形)",
+    "2:3 (Portrait Photo)": "2:3 (竖版照片)",
+    "3:2 (Photo)": "3:2 (横版照片)",
+    "3:4 (Portrait Standard)": "3:4 (竖版标准)",
+    "4:3 (Standard)": "4:3 (标准)",
+    "9:16 (Portrait Widescreen)": "9:16 (竖屏)",
+    "16:9 (Widescreen)": "16:9 (宽屏)",
+    "21:9 (Ultrawide)": "21:9 (超宽)",
+    "自定义 (Custom)": _CUSTOM_ASPECT_RATIO,
+    "Custom": _CUSTOM_ASPECT_RATIO,
+}
+
+
+def _is_custom_aspect_ratio(value: Any) -> bool:
+    v = str(value or "").strip()
+    return v == _CUSTOM_ASPECT_RATIO or v == "Custom" or v == "自定义 (Custom)" or v.startswith("自定义")
+
+
+def _normalize_aspect_ratio_label(value: Any) -> str:
+    v = str(value or "").strip()
+    if not v:
+        return _DEFAULT_ASPECT_RATIO
+    if v in _ASPECT_RATIO_ALIASES:
+        return _ASPECT_RATIO_ALIASES[v]
+    if any(label == v for label, _, _ in _RESOLUTION_ASPECTS):
+        return v
+    if _is_custom_aspect_ratio(v):
+        return _CUSTOM_ASPECT_RATIO
+    prefix = v.split(" ")[0]
+    for label, _, _ in _RESOLUTION_ASPECTS:
+        if label.startswith(f"{prefix} ") or label == prefix:
+            return label
+    return _DEFAULT_ASPECT_RATIO
+
+
+def _clamp_megapixels(value: Any, fallback: float = _DEFAULT_MEGAPIXELS) -> float:
+    try:
+        n = float(value)
+    except (TypeError, ValueError):
+        return fallback
+    if not math.isfinite(n) or n <= 0:
+        return fallback
+    return min(_MAX_MEGAPIXELS, max(_MIN_MEGAPIXELS, n))
+
+
+def _resolution_from_selector(aspect_ratio: Any, megapixels: Any) -> tuple[int, int] | None:
+    """Mirror of the frontend ``resolutionFromSelector``: aspect + MP -> W/H."""
+    if _is_custom_aspect_ratio(aspect_ratio):
+        return None
+    label = _normalize_aspect_ratio_label(aspect_ratio)
+    row = next((r for r in _RESOLUTION_ASPECTS if r[0] == label), None)
+    if row is None:
+        row = next(r for r in _RESOLUTION_ASPECTS if r[0] == _DEFAULT_ASPECT_RATIO)
+    _, w_ratio, h_ratio = row
+    mp = _clamp_megapixels(megapixels)
+    mult = _MINIMAX_CANVAS_MULTIPLE
+    total_pixels = mp * 1024 * 1024
+    scale = math.sqrt(total_pixels / (w_ratio * h_ratio))
+    width = round((w_ratio * scale) / mult) * mult
+    height = round((h_ratio * scale) / mult) * mult
+    return int(width), int(height)
+
+
+def _resolve_selection_size(timeline_data: Any, width: Any, height: Any) -> tuple[int, int]:
+    """Resolve the effective canvas size from the timeline's resolution state.
+
+    Returns the selector-derived size when a preset selection is present,
+    otherwise the caller-provided width/height (custom mode / API callers).
+    """
+    try:
+        timeline = _parse_timeline(timeline_data) if isinstance(timeline_data, str) else (timeline_data or {})
+    except ValueError:
+        timeline = {}
+    resolution = timeline.get("resolution") if isinstance(timeline, dict) else None
+    if not isinstance(resolution, dict):
+        return int(width), int(height)
+    aspect = resolution.get("aspectRatio")
+    if _is_custom_aspect_ratio(aspect) or not aspect:
+        return int(width), int(height)
+    derived = _resolution_from_selector(aspect, resolution.get("megapixels", _DEFAULT_MEGAPIXELS))
+    if derived is None:
+        return int(width), int(height)
+    return derived
+
+
 def _build_references(
     timeline: dict[str, Any], target_width: Any = None, target_height: Any = None,
     target_length: int | None = None,
@@ -1365,7 +1486,16 @@ def _execute_h3_independent_first(
     ref_items: list[dict[str, Any]] = []
     ref_blocks: list[dict[str, Any]] = []
 
-    for image in (ref_images or {}).values():
+    # 参考图 VAE 编码 + 提示词文本编码是「点击运行 → 出现第一段进度」之间
+    # 最长的一段静默耗时（实测约 30 秒）。这里逐步打印，避免用户以为卡死。
+    # 注意：ComfyUI 的 root logger 停在 WARNING，info 会被静默丢弃，所以这里
+    # 统一用 warning 级别输出（与 self_check.py 的做法一致）。
+    image_refs = [img for img in (ref_images or {}).values() if img is not None]
+    if image_refs:
+        log.warning(
+            "[xiaoneng_director] 正在编码 %d 张参考图（VAE）…", len(image_refs)
+        )
+    for index, image in enumerate((ref_images or {}).values(), start=1):
         if image is None:
             continue
         image_height, image_width = image.shape[1], image.shape[2]
@@ -1388,6 +1518,10 @@ def _execute_h3_independent_first(
             "kind": "image", "latent_h": target_height // 16,
             "latent_w": target_width // 16, "latent": encoded,
         })
+        log.warning(
+            "[xiaoneng_director] 参考图 %d/%d 已编码为 %dx%d",
+            index, len(image_refs), target_width, target_height,
+        )
 
     # Standalone references own Audio 1..N.
     for audio in (ref_audios or {}).values():
@@ -1440,12 +1574,14 @@ def _execute_h3_independent_first(
             "latent": video_latent, "audio_latent": audio_latent,
         })
 
+    log.warning("[xiaoneng_director] 正在编码提示词（Qwen3-VL 文本编码）…")
     tokens = clip.tokenize(prompt, minimax_ref_items=ref_items)
     conditioning = clip.encode_from_tokens_scheduled(tokens)
     if ref_blocks:
         conditioning = node_helpers.conditioning_set_values(
             conditioning, {"minimax_refs": ref_blocks}
         )
+    log.warning("[xiaoneng_director] 提示词与参考素材编码完成，开始采样")
     return conditioning, latent
 
 
@@ -1554,8 +1690,307 @@ def _encode_timeline_plan(
     return conditioning, latent, video_audio_output, standalone_audio_output
 
 
+# ---------------------------------------------------------------------------
+# Filename-prefix token expansion (ported from XB_ToolBox/libs/xb_paths.py).
+# ---------------------------------------------------------------------------
+
+_DATE_TOKEN_RE = re.compile(r"dd?|MM?|HH?|hh?|mm?|ss?|yyy?y?")
+_ANY_TOKEN_RE = re.compile(r"%([^%]+)%")
+_INVALID_SEGMENT_CHARS = re.compile(r'[<>:"\\|?*\x00-\x1f\x7f]')
+
+
+def _format_date(fmt: str, when: _dt.datetime | None = None) -> str:
+    now = when or _dt.datetime.now()
+
+    def repl(match: re.Match) -> str:
+        token = match.group(0)
+        if token == "yy":
+            return str(now.year)[-2:]
+        if token == "yyyy":
+            return str(now.year)
+        value = {
+            "d": now.day,
+            "M": now.month,
+            "H": now.hour,
+            "h": now.hour,
+            "m": now.minute,
+            "s": now.second,
+        }.get(token[0])
+        if value is None:
+            return token
+        return str(value).zfill(len(token))
+
+    return _DATE_TOKEN_RE.sub(repl, fmt)
+
+
+def _sanitize_segment(segment: str) -> str:
+    segment = _INVALID_SEGMENT_CHARS.sub("_", segment)
+    return segment.strip().rstrip(".")
+
+
+def _expand_tokens(prefix: str, when: _dt.datetime | None = None) -> str:
+    if not isinstance(prefix, str) or "%" not in prefix:
+        return prefix
+
+    def repl(match: re.Match) -> str:
+        token = match.group(1)
+        if not token.startswith("date:"):
+            return ""
+        return _format_date(token[5:], when)
+
+    return _ANY_TOKEN_RE.sub(repl, prefix)
+
+
+def _resolve_filename_prefix(prefix: str, when: _dt.datetime | None = None) -> str:
+    if not isinstance(prefix, str):
+        return prefix
+    expanded = _expand_tokens(prefix, when)
+    segments = [_sanitize_segment(seg) for seg in expanded.split("/")]
+    cleaned = "/".join(seg for seg in segments if seg)
+    return cleaned or "ComfyUI"
+
+
+# ---------------------------------------------------------------------------
+# Built-in save-video input definitions (deep-copied from core nodes_video so
+# the director owns its own schema without mutating the core classes).
+# ---------------------------------------------------------------------------
+
+_CREATE_INPUTS = {
+    getattr(inp, "id", None): inp
+    for inp in CreateVideo.define_schema().inputs
+}
+_SAVE_INPUTS = {
+    getattr(inp, "id", None): inp
+    for inp in SaveVideo.define_schema().inputs
+}
+
+
+def _localize_dynamic(inp, names):
+    name = names.get(getattr(inp, "id", None))
+    if name:
+        inp.display_name = name
+    for option in getattr(inp, "options", []) or []:
+        for child in getattr(option, "inputs", []) or []:
+            _localize_dynamic(child, names)
+
+
+_FORMAT_INPUT = _copy.deepcopy(_SAVE_INPUTS["format"])
+_localize_dynamic(_FORMAT_INPUT, {"codec": "编解码器", "encoding": "编码模式", "crf": "CRF"})
+
+
+# ---------------------------------------------------------------------------
+# Lazy re-export of the finite-segment sampler's built-in loader/sampler lists.
+#
+# ``minimax_h3_finite_segments`` imports this module at load time, so importing
+# it back here at module level would be a cycle.  The director's schema is only
+# finalized lazily (``GET_SCHEMA`` runs on first server registration, long after
+# every plugin module has been imported), so these thin wrappers can safely do
+# the import inside the function body.
+# ---------------------------------------------------------------------------
+
+def _fs_module():
+    from . import minimax_h3_finite_segments as fs
+
+    return fs
+
+
+def _fs_sampler_names():
+    return _fs_module().fs_sampler_names()
+
+
+def _fs_scheduler_names():
+    return _fs_module().fs_scheduler_names()
+
+
+def _fs_unet_names():
+    return _fs_module().fs_unet_names()
+
+
+def _fs_clip_names():
+    return _fs_module().fs_clip_names()
+
+
+def _fs_vae_names():
+    return _fs_module().fs_vae_names()
+
+
+def _fs_default_unet():
+    return _fs_module().fs_default_unet()
+
+
+def _fs_default_clip():
+    return _fs_module().fs_default_clip()
+
+
+def _fs_default_video_vae():
+    return _fs_module().fs_default_video_vae()
+
+
+def _fs_default_audio_vae():
+    return _fs_module().fs_default_audio_vae()
+
+
+def _resolve_save_settings(fmt, codec_input=None):
+    """Parse format/codec exactly like the core SaveVideo.execute.
+
+    Returns ``(container, codec_name, crf)``.
+    """
+    if isinstance(fmt, dict):
+        format_name = fmt.get("format", "auto")
+        codec = fmt.get("codec") or codec_input
+    else:
+        format_name = fmt or "auto"
+        codec = codec_input
+    if codec is None:
+        codec = {"codec": "prores" if format_name == "mov" else "auto"}
+    if not isinstance(codec, dict):
+        codec = {"codec": str(codec)}
+    codec_name = codec.get("codec") or "auto"
+    if format_name == "auto":
+        format_name = {"av1": "webm", "prores": "mov"}.get(codec_name, "mp4")
+    encoding = codec.get("encoding") or {}
+    return format_name, codec_name, encoding.get("crf")
+
+
+class MiniMaxH3DirectorSaveVideo(io.ComfyNode):
+    """Built-in save-video node that lives inside the director's expand subgraph.
+
+    Absorbs XB_ToolBox's ``XB_SaveVideo``.  Because the director node uses
+    ``enable_expand``, the parent's ``output_ui`` is cleared when the subgraph
+    completes (``execution.py`` line ~510), so the video preview must be
+    attached to an ``OUTPUT_NODE=True`` node *inside* the subgraph.  This node
+    is that node: ``is_output_node=True`` makes it run after the sampler and
+    emits ``ui.PreviewVideo`` which the frontend merges into the director node
+    via ``display_node``.
+    """
+
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="MiniMaxH3DirectorSaveVideo",
+            display_name="MiniMax H3 Director Save Video (Internal)",
+            category="MiniMax H3/Internal",
+            is_output_node=True,
+            is_dev_only=True,
+            description=(
+                "内建保存视频节点（导演台子图内部使用，替代 XB_SaveVideo）。"
+                "is_output_node=True 使其在采样完成后执行并发出视频预览。"
+            ),
+            inputs=[
+                _CREATE_INPUTS["images"],
+                _SAVE_INPUTS["filename_prefix"],
+                _CREATE_INPUTS["fps"],
+                io.Combo.Input(
+                    "bit_depth",
+                    options=["auto", 8, 10],
+                    default="auto",
+                    tooltip="位深。auto: sRGB=8bit, HDR=10bit",
+                ),
+                io.Combo.Input(
+                    "color_space",
+                    options=["sRGB", "HDR", "HDR PQ"],
+                    default="sRGB",
+                    tooltip="色彩空间",
+                ),
+                _FORMAT_INPUT,
+                io.Boolean.Input(
+                    "autoplay",
+                    default=True,
+                    label_on="开",
+                    label_off="关",
+                    tooltip="前端自动播放预览视频",
+                ),
+                _CREATE_INPUTS["audio"],
+            ],
+            outputs=[io.Video.Output(display_name="video")],
+        )
+
+    @classmethod
+    def execute(
+        cls,
+        images,
+        filename_prefix="video/ComfyUI",
+        fps=30.0,
+        bit_depth="auto",
+        color_space="sRGB",
+        format="auto",
+        autoplay=True,
+        audio=None,
+    ):
+        if bit_depth == "auto":
+            bit_depth = 10 if color_space in ("HDR", "HDR PQ") else 8
+        video = InputImpl.VideoFromComponents(
+            Types.VideoComponents(
+                images=images, audio=audio, frame_rate=Fraction(fps)
+            ),
+            bit_depth=bit_depth,
+            color_space=color_space,
+        )
+        format_name, codec_name, crf = _resolve_save_settings(format)
+        saved_metadata = None
+        if not comfy_cli_args.disable_metadata:
+            hidden = getattr(cls, "hidden", None)
+            prompt = getattr(hidden, "prompt", None) if hidden else None
+            extra_pnginfo = getattr(hidden, "extra_pnginfo", None) if hidden else None
+            metadata = {}
+            if extra_pnginfo is not None:
+                metadata.update(extra_pnginfo)
+            if prompt is not None:
+                metadata["prompt"] = prompt
+            if metadata:
+                saved_metadata = metadata
+        width, height = video.get_dimensions()
+        filename_prefix = _resolve_filename_prefix(filename_prefix)
+        (
+            full_output_folder,
+            filename,
+            counter,
+            subfolder,
+            filename_prefix,
+        ) = folder_paths.get_save_image_path(
+            filename_prefix,
+            folder_paths.get_output_directory(),
+            width,
+            height,
+        )
+        file = f"{filename}_{counter:05}_.{Types.VideoContainer.get_extension(format_name)}"
+        video.save_to(
+            os.path.join(full_output_folder, file),
+            format=Types.VideoContainer(format_name),
+            codec=Types.VideoCodec(codec_name),
+            metadata=saved_metadata,
+            crf=crf,
+        )
+        return io.NodeOutput(
+            video,
+            ui=_api_ui.PreviewVideo(
+                [_api_ui.SavedResult(file, subfolder, io.FolderType.output)]
+            ),
+        )
+
+
 class MiniMaxH3TimelinePlanner(io.ComfyNode):
-    """Editable material/guide plan which deliberately performs no H3 encode."""
+    """One-stop director node: timeline editing + sampling + save + cleanup + sound.
+
+    Absorbs the former ``MiniMaxH3FiniteSegmentSampler`` (#90),
+    ``XB_SaveVideo`` (#58), ``MiniMaxH3VRAMCleanup`` (#82) and
+    ``MiniMaxH3PlaySound`` (#88) into a single canvas node.
+
+    Architecture (``enable_expand`` subgraph):
+
+    * ``execute()`` builds the timeline plan, then constructs a ``GraphBuilder``
+      subgraph:  FiniteSegmentSampler -> DirectorSaveVideo -> VRAMCleanup -> PlaySound.
+    * ``is_output_node=True`` so the node runs even when it is the only node on
+      the canvas (the initial execution list is seeded from output nodes).
+    * The subgraph's ``MiniMaxH3DirectorSaveVideo`` carries ``is_output_node=True``
+      and emits ``ui.PreviewVideo``; because the parent's ``output_ui`` is cleared
+      when a subgraph completes (``execution.py`` ~line 510), the video preview
+      lives on that inner output node and the frontend merges it into this node
+      via ``display_node``.
+    * ``MiniMaxH3VRAMCleanup`` and ``MiniMaxH3PlaySound`` are also
+      ``is_output_node=True``, so the scheduler runs them automatically once the
+      sampler finishes (``execution.py`` ~lines 620-633).
+    """
 
     @classmethod
     def define_schema(cls):
@@ -1563,11 +1998,14 @@ class MiniMaxH3TimelinePlanner(io.ComfyNode):
             node_id="MiniMaxH3TimelinePlanner",
             display_name="MiniMax H3 Director",
             description=(
-                "Edit a timeline and output a single Segment Plan for the Finite Segment Sampler. "
-                "Prompt rewriting happens inside the sampler, so no external encoder loop is needed."
+                "一站式导演台：编辑时间线 → 采样 → 保存视频 → 清理显存 → 播放提示音。"
+                "所有采样/保存/清理/提示音控件已内建，画布上只需要这一个节点。"
             ),
             category="model/conditioning/minimax",
+            enable_expand=True,
+            is_output_node=True,
             inputs=[
+                # ---- 时间线基础参数 ----
                 io.Int.Input("width", default=1344, min=32, max=16384, step=32),
                 io.Int.Input("height", default=768, min=32, max=16384, step=32),
                 io.Float.Input(
@@ -1575,25 +2013,189 @@ class MiniMaxH3TimelinePlanner(io.ComfyNode):
                     tooltip="Generation duration, synchronized both ways with the cyan timeline range.",
                 ),
                 io.String.Input("timeline_data", default="", multiline=True),
+                # ---- 采样器控件（吸收自 #90）----
+                io.Combo.Input(
+                    "unet_name", display_name="模型文件",
+                    options=_fs_unet_names(), default=_fs_default_unet(),
+                    tooltip="扩散模型文件（等价于 UNETLoader）。",
+                ),
+                io.Combo.Input(
+                    "clip_name", display_name="文本编码器",
+                    options=_fs_clip_names(), default=_fs_default_clip(),
+                    tooltip="文本编码器文件（等价于 CLIPLoader，H3 用 minimax 类型）。",
+                ),
+                io.Combo.Input(
+                    "video_vae_name", display_name="视频 VAE",
+                    options=_fs_vae_names(), default=_fs_default_video_vae(),
+                    tooltip="视频 VAE 文件（等价于 VAELoader）。",
+                ),
+                io.Combo.Input(
+                    "audio_vae_name", display_name="音频 VAE",
+                    options=_fs_vae_names(), default=_fs_default_audio_vae(),
+                    tooltip="音频 VAE 文件（等价于 VAELoader）。",
+                ),
+                io.Combo.Input(
+                    "sampler_name", display_name="采样器",
+                    options=list(_fs_sampler_names()), default="euler",
+                    tooltip="采样算法（等价于 KSamplerSelect）。euler 是 H3 的默认采样器。",
+                ),
+                io.Combo.Input(
+                    "scheduler", display_name="调度器",
+                    options=list(_fs_scheduler_names()), default="simple",
+                    tooltip="噪声调度曲线（等价于 BasicScheduler）。simple 是 H3 的默认调度器。",
+                ),
+                io.Int.Input("steps", display_name="采样步数", default=8, min=1, max=10000,
+                             tooltip="总采样步数（等价于 BasicScheduler 的 steps）。"),
+                io.Float.Input("denoise", display_name="去噪强度", default=1.0, min=0.0, max=1.0, step=0.01,
+                               tooltip="去噪比例 1.0=全量去噪；<1.0 为 img2img 式部分去噪。"),
+                io.Int.Input("seed", default=0, min=0, max=0xFFFFFFFFFFFFFFFF, control_after_generate=True),
+                io.Boolean.Input("continue_audio_latent", display_name="Continue Audio Latent", default=True),
+                io.Combo.Input("ref_image_size", options=["match", "max"], default="match"),
+                io.Boolean.Input("live_preview", display_name="低清实时预览", default=True),
+                io.Int.Input("live_preview_every", display_name="预览间隔(步)", default=2, min=1, max=1000),
+                io.Combo.Input(
+                    "segment_cleanup", display_name="段间显存清理",
+                    options=["auto", "off", "light", "full"], default="auto",
+                    tooltip="auto=跟随环境变量; off=不清理; light=gc+清缓存; full=再卸载所有模型。",
+                ),
+                # ---- 保存视频控件（吸收自 #58 XB_SaveVideo）----
+                # 图像帧/音频来自内部采样器（子图连线），无需外部输入。
+                _SAVE_INPUTS["filename_prefix"],
+                _CREATE_INPUTS["fps"],
+                io.Combo.Input(
+                    "bit_depth", options=["auto", 8, 10], default="auto",
+                    tooltip="位深。auto: sRGB=8bit, HDR=10bit",
+                ),
+                io.Combo.Input(
+                    "color_space", options=["sRGB", "HDR", "HDR PQ"], default="sRGB",
+                    tooltip="色彩空间",
+                ),
+                _FORMAT_INPUT,
+                io.Boolean.Input(
+                    "autoplay", default=True, label_on="开", label_off="关",
+                    tooltip="前端自动播放预览视频",
+                ),
+                # ---- 清理控件（吸收自 #82 MiniMaxH3VRAMCleanup）----
+                io.Boolean.Input(
+                    "clean_ram", default=True, label_on="内存清理", label_off="内存清理",
+                    tooltip="内存清理：Python 垃圾回收，释放被中间变量/引用环占住的 CPU 内存",
+                ),
+                io.Boolean.Input(
+                    "clean_vram", default=True, label_on="显存清理", label_off="显存清理",
+                    tooltip="显存清理：卸载所有已加载模型并清空显存缓存（回收最多，下次使用需重新加载模型）",
+                ),
+                # ---- 提示音控件（吸收自 #88 MiniMaxH3PlaySound）----
+                io.Combo.Input(
+                    "sound_mode", options=["always", "on empty queue"], default="always",
+                    tooltip="always: 每次执行都播放；on empty queue: 仅当整个队列跑完后播放一次",
+                ),
+                io.Float.Input(
+                    "sound_volume", default=0.5, min=0.0, max=1.0, step=0.1,
+                    tooltip="播放音量 (0.0 ~ 1.0)",
+                ),
+                io.String.Input(
+                    "sound_file", default="notify.mp3",
+                    tooltip="音频文件名（默认读取 js/assets/notify.mp3）；可填 子目录/xx.wav 或 https:// 完整网址",
+                ),
             ],
             outputs=[
-                io.Custom("MINIMAX_H3_FINITE_SEGMENT_PLAN").Output(display_name="Segment Plan"),
+                io.Video.Output(display_name="Video"),
             ],
             hidden=[io.Hidden.unique_id],
         )
 
     @classmethod
     def execute(
-        cls, width, height, generation_seconds, timeline_data="", unique_id=None,
+        cls,
+        width, height, generation_seconds, timeline_data="",
+        unet_name="", clip_name="", video_vae_name="", audio_vae_name="",
+        sampler_name="euler", scheduler="simple", steps=8, denoise=1.0,
+        seed=0, continue_audio_latent=True, ref_image_size="match",
+        live_preview=True, live_preview_every=2, segment_cleanup="auto",
+        filename_prefix="video/ComfyUI", fps=24.0,
+        bit_depth="auto", color_space="sRGB", format="auto", autoplay=True,
+        clean_ram=True, clean_vram=True,
+        sound_mode="always", sound_volume=0.5, sound_file="notify.mp3",
+        unique_id=None,
     ) -> io.NodeOutput:
+        # 0. 分辨率选择器兜底：时间线状态里带有预设比例时，以「比例+百万像素」
+        #    重算宽高（与前端 js/resolution_selector.mjs 同一公式），防止过期的
+        #    width/height 控件值覆盖用户的选择。自定义/无选择时沿用传入宽高。
+        width, height = _resolve_selection_size(timeline_data, width, height)
+
+        # 1. 构建时间线计划
         segment_plan = _create_timeline_plan(
             timeline_data, width, height, generation_seconds, None
         )
-        # Emit exactly the one declared output (Segment Plan).  The previous
-        # Material Plan / Omni outputs were removed; dropping this return made
-        # the node yield no outputs and downstream links raised IndexError on
-        # value.outputs[from_socket].
-        return io.NodeOutput(segment_plan)
+
+        # 2. 用 GraphBuilder 构建子图：采样 → 保存 → 清理 → 提示音
+        graph = GraphBuilder()
+
+        # 2a. 采样器（#90）——finite_plan 传入 segment_plan（TimelinePlan 类型）
+        sampler_node = graph.node(
+            "MiniMaxH3FiniteSegmentSampler",
+            id="sampler",
+            finite_plan=segment_plan,
+            unet_name=unet_name,
+            clip_name=clip_name,
+            video_vae_name=video_vae_name,
+            audio_vae_name=audio_vae_name,
+            sampler_name=sampler_name,
+            scheduler=scheduler,
+            steps=steps,
+            denoise=denoise,
+            seed=seed,
+            continue_audio_latent=continue_audio_latent,
+            ref_image_size=ref_image_size,
+            live_preview=live_preview,
+            live_preview_every=live_preview_every,
+            segment_cleanup=segment_cleanup,
+        )
+        # sampler 输出：[0]=Last Sampled Latent, [1]=Merged Frames, [2]=Merged Audio, [3]=Sampling Status
+        merged_frames = sampler_node.out(1)
+        merged_audio = sampler_node.out(2)
+
+        # 2b. 保存视频（内建，is_output_node=True，发出视频预览）
+        save_node = graph.node(
+            "MiniMaxH3DirectorSaveVideo",
+            id="save_video",
+            images=merged_frames,
+            audio=merged_audio,
+            filename_prefix=filename_prefix,
+            fps=fps,
+            bit_depth=bit_depth,
+            color_space=color_space,
+            format=format,
+            autoplay=autoplay,
+        )
+        saved_video = save_node.out(0)
+
+        # 2c. 显存清理（#82，is_output_node=True）——串在保存之后
+        cleanup_node = graph.node(
+            "MiniMaxH3VRAMCleanup",
+            id="cleanup",
+            any_input=saved_video,
+            clean_ram=clean_ram,
+            clean_vram=clean_vram,
+        )
+        cleaned = cleanup_node.out(0)
+
+        # 2d. 提示音（#88，is_output_node=True）——串在清理之后
+        sound_node = graph.node(
+            "MiniMaxH3PlaySound",
+            id="sound",
+            any=cleaned,
+            mode=sound_mode,
+            volume=sound_volume,
+            file=sound_file,
+        )
+
+        # 3. 返回子图展开结果；#11 自身的 output 是保存后的 video（供下游连线）
+        #    注意：因为 has_subgraph=True，execution.py 会把 subgraph_results 作为
+        #    output_data，然后对每个节点 add_ephemeral_node。OUTPUT_NODE=True 的
+        #    节点（save_video、cleanup、sound）会被加入 execution_list 自动执行。
+        #    #11 自身的 output_ui 会被清空（行 510），视频预览由 save_video 发出。
+        return io.NodeOutput(cleaned, expand=graph.finalize())
 
 
 class MiniMaxH3TimelineEncoder(io.ComfyNode):

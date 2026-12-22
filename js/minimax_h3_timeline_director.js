@@ -1,8 +1,17 @@
 import { app } from "/scripts/app.js";
 import { api } from "/scripts/api.js";
 import { createWindows, editWindow, resizeWindow, reorderDropRank, insertIndex, wantsGuide, alignedLength, GUIDE_FRAME_CHOICES, GUIDE_OVERLAP, guideFramesFor, setGuideFrames } from "./segment_windows.mjs";
+import { setupDirectorPreview, rememberDirectorOutput, restoreDirectorPreview, hideDirectorAdvancedWidgets } from "./director_video_preview.js";
+import {
+  RESOLUTION_ASPECTS, DEFAULT_ASPECT_RATIO, CUSTOM_ASPECT_RATIO, DEFAULT_MEGAPIXELS,
+  MIN_MEGAPIXELS, MAX_MEGAPIXELS, MINIMAX_CANVAS_MULTIPLE,
+  clampMegapixels, parseMegapixelsInput, normalizeAspectRatioLabel,
+  isCustomAspectRatio, inferAspectRatioLabel, snapResolutionDim, resolutionFromSelector,
+} from "./resolution_selector.mjs";
 
 const TIMELINE_NODE_NAMES = new Set(["MiniMaxH3TimelinePlanner", "MiniMaxH3TimelineDirector"]);
+// dev-only 内建节点（不出现在画布节点菜单，只作为导演台子图成员执行）
+const DEV_ONLY_NODE_NAMES = new Set(["MiniMaxH3DirectorSaveVideo"]);
 const STYLE_ID = "m3td-style";
 const MAX_UPLOAD_BYTES = 512 * 1024 * 1024;
 const UPLOAD_SUBFOLDER = "minimax_h3_timeline_director";
@@ -34,10 +43,11 @@ const TIMELINE_EN = {
   clearCacheStatsFailed: "Cannot inspect cache: HTTP {status}", clearCacheFailed: "Cache cleanup failed: {error}",
   packImportClearCacheConfirm: "Director pack imported. {count} segment cache file(s) ({size}) detected. Clear them now? Stale caches may not match the new timeline and could cause skipped or incorrectly reused segments.",
   packImportCacheCleared: "Director pack imported; cleared {count} old cache files.",
-  selectionStart: "Selection start", referenceDuration: "Reference duration", zoom: "Zoom", fitAll: "Fit all", matchNearestGap: "Match nearest gap",
+  selectionStart: "Selection start", selectionEnd: "Selection end", zoom: "Zoom", fitAll: "Fit all", matchNearestGap: "Match nearest gap",
   materialSegments: "Material segments", updateSegments: "Update segments", secondPass: "Two-stage sampling", secondPassModel: "Upscaler", secondPassHighSteps: "High-res steps", secondPassModelMissing: "No latent upscaler found", secondPassOn: "Two-stage sampling enabled for every segment", secondPassOff: "Two-stage sampling disabled", secondPassModelChanged: "Two-stage upscaler: {model}", secondPassHighStepsChanged: "High-res sampling steps: {steps}", exportMode: "Export mode", exportModeAll: "Export all", exportModeSegments: "Export by segment", exportModeAllOn: "Export mode: Export all (unchecked segments filled from cache)", exportModeSegmentsOn: "Export mode: Export by segment (only checked segments, no cache fill)", timelineHelp: "Drag clips/playhead · Edge snapping · Selection duration = generation duration",
   referenceVideo: "Reference video", videoAudio: "Video audio", off: "Off", on: "On", noClipSelected: "No clip selected",
   previewEmpty: "Move the red playhead over a video clip to preview that position", previewTitle: "Low-resolution monitor · up to 480×270 / 12 fps",
+  finalVideoTitle: "Final video · playback", finalVideoEmpty: "The finished video will appear here after rendering", finalVideoPlay: "▶ Play", finalVideoPause: "❚❚ Pause", finalVideoClear: "Clear",
   noPreviewVideo: "No video is available for preview", playPreview: "▶ Play preview", pausePreview: "❚❚ Pause preview",
   previewNote: "Preview uses a low-resolution silent proxy only. Generation decodes the source at the selected reference size; the track switch controls source audio.",
   genStageTitle: "Generation progress", genStageIdle: "Idle · waiting for generation", genStageSegment: "Segment {seg}/{total}",
@@ -78,6 +88,20 @@ const TIMELINE_EN = {
   maxImages: "Up to 30 reference images are supported", maxAudio: "Up to 20 reference audio clips are supported", emptyFile: "The file is empty", tooLarge: "The file exceeds the plug-in's 512 MiB safety limit",
   uploading: "Uploading {name} through ComfyUI", uploadSizeHint: "; adjust ComfyUI --max-upload-size and restart", uploadFailed: "ComfyUI upload failed: HTTP {status}{hint}", checking: "Inspecting {name}", mediaCheckFailed: "Media inspection failed: HTTP {status}",
   noVideoTrack: "The uploaded file contains no video track", noAudioTrack: "The uploaded file contains no audio track", addedFile: "Added {name}", failed: "Failed: {error}",
+  engineForce: "Engine", engineForceAuto: "Auto", engineForceTela: "Tela", engineForceComfyUI: "ComfyUI",
+  engineForceHint: "Force a specific engine: Auto lets the system choose, Tela forces C++ DLL, ComfyUI forces Python path",
+  resolutionLabel: "Aspect", megapixelsLabel: "MP", customWhLabel: "W × H",
+  resolutionHint: "Pick an aspect preset and a megapixel budget; width/height are derived and snapped to 32.",
+  megapixelsHint: "Total pixel budget (0.1–16 MP). 0.4 MP at 16:9 = 864×480.",
+  customWhLabelHint: "Custom width and height (snapped to 32).",
+  resolutionReadoutHint: "Current output resolution derived from the selector.",
+  resolutionApplied: "Resolution: {width}×{height} ({aspect} @ {mp} MP)",
+  resolutionCustomApplied: "Resolution: {width}×{height} (custom)",
+  accelAutoTela: "Tela native acceleration: auto",
+  accelAutoTelaHint: "Tela path: Spark sparse attention + cross-step x0 cache + block-level KV reuse + CUDA Graph. No extra LoRA, sampler stays euler.",
+  accelAutoComfy: "ComfyUI accelerators: auto",
+  accelAutoComfyHint: "ComfyUI path: TeaCache + SageAttention + BlockSparseAttention injected automatically.",
+  accelEngineHint: "Engine changed to {engine}; the acceleration profile follows the engine automatically.",
 };
 
 // New Project labels are pinned to Chinese: users asked for the button and its
@@ -89,7 +113,32 @@ const TIMELINE_NEW_PROJECT_ZH = {
   newProjectCancelled: "已取消新建项目",
   newProjectDone: "已新建项目：时间线、素材和提示词已清空",
 };
-let timelineMessages = { ...TIMELINE_EN, ...TIMELINE_NEW_PROJECT_ZH };
+
+// Engine selector is pinned to Chinese as requested: "Engine" must read "引擎"
+// regardless of the ComfyUI UI language or locale pack state.
+const TIMELINE_ENGINE_ZH = {
+  engineForce: "引擎",
+  engineForceHint: "选择引擎：自动由系统判断，Tela 强制 C++ DLL，ComfyUI 强制 Python 路径",
+  accelAutoTela: "Tela 原生加速：自动",
+  accelAutoTelaHint: "走 Tela 时自动生效：Spark 稀疏注意力 + 跨步 x0 缓存 + 块级 KV 复用 + CUDA Graph。不加 LoRA、采样器保持 euler。",
+  accelAutoComfy: "ComfyUI 加速：自动",
+  accelAutoComfyHint: "走 ComfyUI 时自动注入：TeaCache + SageAttention + BlockSparseAttention 三个加速插件。",
+  accelEngineHint: "引擎已切换为 {engine}，加速方案随引擎自动切换。",
+};
+// Resolution selector labels are pinned to Chinese to match the rest of the UI.
+const TIMELINE_RESOLUTION_ZH = {
+  resolutionLabel: "比例",
+  megapixelsLabel: "百万像素",
+  customWhLabel: "宽 × 高",
+  resolutionHint: "选择画面比例与像素总量，宽和高自动计算并对齐到 32 的倍数。",
+  megapixelsHint: "像素总量预算（0.1–16 MP）。16:9 下 0.4 MP = 864×480。",
+  customWhLabelHint: "自定义宽和高（对齐到 32 的倍数）。",
+  resolutionReadoutHint: "当前由选择器推导出的输出分辨率。",
+  resolutionApplied: "分辨率：{width}×{height}（{aspect} · {mp} MP）",
+  resolutionCustomApplied: "分辨率：{width}×{height}（自定义）",
+};
+const TIMELINE_PINNED_ZH = { ...TIMELINE_NEW_PROJECT_ZH, ...TIMELINE_ENGINE_ZH, ...TIMELINE_RESOLUTION_ZH };
+let timelineMessages = { ...TIMELINE_EN, ...TIMELINE_PINNED_ZH };
 let timelineLocalePromise;
 const activeLocale = () => {
   const raw = app.ui?.settings?.getSettingValue?.("Comfy.Locale") || app.ui?.settings?.getSettingValue?.("Comfy.Locale.Language") || navigator.language || "en";
@@ -102,13 +151,13 @@ async function ensureTimelineLocale() {
       if (!response.ok) return;
       const translations = await response.json();
       const messages = translations?.[activeLocale()]?.MiniMaxH3TimelineDirector?.timeline;
-      if (messages && typeof messages === "object") timelineMessages = { ...TIMELINE_EN, ...messages, ...TIMELINE_NEW_PROJECT_ZH };
-    } catch (error) { console.warn("[MiniMaxH3TimelineDirector] Unable to load localization", error); }
+      if (messages && typeof messages === "object") timelineMessages = { ...TIMELINE_EN, ...messages, ...TIMELINE_PINNED_ZH };
+    } catch (error) { console.warn("[xiaoneng_director] Unable to load localization", error); }
   })();
   return timelineLocalePromise;
 }
 function tr(key, values = {}) {
-  const message = TIMELINE_NEW_PROJECT_ZH[key] ?? timelineMessages[key] ?? TIMELINE_EN[key] ?? key;
+  const message = TIMELINE_PINNED_ZH[key] ?? timelineMessages[key] ?? TIMELINE_EN[key] ?? key;
   return String(message).replace(/\{(\w+)\}/g, (_, name) => values[name] ?? `{${name}}`);
 }
 
@@ -122,6 +171,12 @@ function installStyles() {
       position:relative; width:100%; max-width:100%; height:auto; min-height:0; color:var(--text); background:var(--bg); border:1px solid #2b3241;
       border-radius:9px; overflow:hidden; font:12px/1.35 Inter,Segoe UI,Arial,sans-serif; user-select:none; }
     .m3td-widget-host { pointer-events:none !important; }
+    /* 独立软件模式：面板根节点被搬进工作台外壳（#xnd-shell）后，面板原宿主（.dom-widget）
+       上残留的节点尺寸内联样式（width/min-width/height !important）不应再约束面板。
+       另：面板被搬走/重建时，代码里的 closest(".dom-widget") 可能一路走到 <body>，
+       误把 .m3td-widget-host 加到 body 上——这里同样中和掉，避免整页被钉成节点宽度。 */
+    body.m3td-widget-host:has(.m3td-standalone), .m3td-widget-host:not(#xnd-shell):has(> .m3td-standalone) {
+      width:auto !important; min-width:0 !important; height:auto !important; min-height:0 !important; max-height:none !important; }
     .m3td-widget-host .m3td { pointer-events:auto; touch-action:none; }
     .m3td * { box-sizing:border-box; }
     .m3td button,.m3td input { font:inherit; }
@@ -135,12 +190,29 @@ function installStyles() {
     .m3td-btn:disabled { opacity:.42; cursor:default; }
     .m3td-spacer { flex:1; }
     .m3td-status { color:var(--muted); max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .m3td-engine-lights { display:flex; align-items:center; gap:4px; margin-right:6px; }
+    .m3td-engine-label { font-size:10px; color:var(--muted); margin-right:2px; }
+    .m3td-engine-light { width:10px; height:10px; border-radius:50%; background:#3a4050; border:1px solid #4a5268; transition:background .25s,border-color .25s,box-shadow .25s; margin-right:6px; }
+    .m3td-engine-light.on-tela { background:#43d9d1; border-color:#43d9d1; box-shadow:0 0 6px #43d9d1; }
+    .m3td-engine-light.on-comfyui { background:#477ff0; border-color:#477ff0; box-shadow:0 0 6px #477ff0; }
     .m3td-settings { display:flex; align-items:center; gap:8px 12px; padding:7px 10px; border-bottom:1px solid var(--line); background:#151a22; flex-wrap:wrap; }
     .m3td-field { display:flex; flex:0 0 auto; align-items:center; gap:5px; color:var(--muted); white-space:nowrap; }
     .m3td-field input,.m3td-field select { width:72px; height:25px; padding:2px 5px; color:var(--text); background:#0d1118;
       border:1px solid #333d50; border-radius:4px; outline:none; user-select:text; }
     .m3td-field .m3td-upscaler-select { width:280px; max-width:38vw; }
     .m3td-field .m3td-export-mode-select { width:108px; }
+    /* 引擎下拉：通用宽度 72px 装不下 "ComfyUI"，这里单独放宽。 */
+    .m3td-field .m3td-engine-select { width:112px; }
+    /* 分辨率选择器：比例下拉 + 百万像素 / 自定义宽高 + 实时读数。 */
+    .m3td-field .m3td-resolution-select { width:132px; }
+    .m3td-custom-wh { display:none; gap:4px; }
+    .m3td-custom-wh.visible { display:flex; }
+    .m3td-mp-field.hidden { display:none; }
+    .m3td-resolution-readout { padding:2px 8px; border:1px solid #333d50; border-radius:4px;
+      background:#1a2029; color:#7fd4c8; font-size:12px; font-weight:700; white-space:nowrap; }
+    /* 加速状态标签：面板隐藏后只显示一行当前生效的加速方案。 */
+    .m3td-accel-status { padding:2px 8px; border:1px solid #333d50; border-radius:4px;
+      background:#1a2029; color:#8fa1bb; font-size:12px; white-space:nowrap; }
     .m3td-field input:focus,.m3td-field select:focus { border-color:var(--cyan); }
     .m3td-help { flex:1 1 220px; margin-left:auto; color:#9da9bc; text-align:right; }
     .m3td-timeline-shell { display:grid; grid-template-columns:108px minmax(0,1fr); border-bottom:1px solid var(--line); }
@@ -232,12 +304,23 @@ function installStyles() {
     .m3td-inspector strong { color:#dfe8f7; max-width:190px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
     .m3td-inspector .m3td-field input { width:66px; }
     .m3td-inspector .m3td-field select { width:98px; }
-    .m3td-preview { display:grid; grid-template-columns:minmax(260px,380px) minmax(0,1fr); gap:10px; min-height:236px;
+    .m3td-preview { display:grid; grid-template-columns:minmax(240px,340px) minmax(0,1fr) minmax(220px,300px); gap:10px; min-height:236px;
       padding:8px 10px; border-bottom:1px solid var(--line); background:#0d1118; }
     .m3td-preview-screen { position:relative; display:flex; align-items:center; justify-content:center; height:220px; overflow:hidden;
       border:1px solid #30394a; border-radius:6px; background:#05070a; }
     .m3td-preview-video { display:none; width:100%; height:100%; object-fit:contain; background:#000; }
     .m3td-preview-empty { padding:15px; text-align:center; color:#717d91; }
+    .m3td-preview-final { position:relative; display:flex; flex-direction:column; gap:6px; min-width:0; }
+    .m3td-final-screen { position:relative; display:flex; align-items:center; justify-content:center; height:196px; overflow:hidden;
+      border:1px solid #30394a; border-radius:6px; background:#05070a; }
+    .m3td-final-video { display:none; width:100%; height:100%; object-fit:contain; background:#000; }
+    .m3td-final-empty { padding:12px; text-align:center; color:#717d91; font-size:12px; line-height:1.5; }
+    .m3td-final-bar { display:flex; align-items:center; gap:8px; min-width:0; }
+    .m3td-final-title { flex:0 0 auto; color:#dce8f8; font-weight:700; font-size:12px; }
+    .m3td-final-name { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#98a5b9; font-size:11px; }
+    .m3td-final-btn { flex:0 0 auto; padding:2px 8px; border:1px solid #394459; border-radius:4px; background:#1a2130; color:#c8d4e6;
+      font-size:11px; cursor:pointer; }
+    .m3td-final-btn:hover { background:#232c3e; }
     .m3td-preview-side { min-width:0; display:flex; flex-direction:column; justify-content:center; align-items:flex-start; gap:9px; }
     .m3td-preview-title { color:#dce8f8; font-weight:700; }
     .m3td-preview-time { color:#69e4dc; font:600 18px/1.1 ui-monospace,Consolas,monospace; }
@@ -430,7 +513,30 @@ window.addEventListener("wheel",event=>{
 },{capture:true,passive:false});
 
 function emptyState() {
-  return { version: 10, fps: 24, globalPrompt:"", secondPass:false, secondPassModel:"", secondPassHighSteps:4, exportMode:"all", selection: { start: 0, duration: 5 }, videoAudioEnabled: true, videoClips: [], images: [], audios: [], segmentConfig:{count:1,activeIndex:0,mode:"timeline",segments:createWindows([],1,5*24)} };
+  return { version: 10, fps: 24, globalPrompt:"", secondPass:false, secondPassModel:"", secondPassHighSteps:4, exportMode:"all", engineForce:"auto", telaAccel:{enabled:true,spark:true,sparkTopk:0.2,stepCache:"tea",stepCacheThresh:0.22,reuse:true,refCache:"auto",cudaGraph:true}, resolution:{aspectRatio:DEFAULT_ASPECT_RATIO,megapixels:DEFAULT_MEGAPIXELS}, selection: { start: 0, duration: 5 }, videoAudioEnabled: true, videoClips: [], images: [], audios: [], segmentConfig:{count:1,activeIndex:0,mode:"timeline",segments:createWindows([],1,5*24)} };
+}
+
+// Tela's native acceleration switches. They are pure runtime optimisations:
+// no extra LoRA, and the sampler stays euler.
+const TELA_STEP_CACHE_MODES = ["off","tea","taylor","reuse","reuse+tea","reuse+taylor"];
+const TELA_REF_CACHE_MODES = ["off","auto","dna"];
+
+function defaultTelaAccel() {
+  return { enabled:true, spark:true, sparkTopk:0.2, stepCache:"tea", stepCacheThresh:0.22, reuse:true, refCache:"auto", cudaGraph:true };
+}
+
+function normalizeTelaAccel(raw) {
+  const base = defaultTelaAccel();
+  if (!raw || typeof raw !== "object") return base;
+  base.enabled = raw.enabled !== false;
+  base.spark = raw.spark !== false;
+  base.sparkTopk = clamp(num(raw.sparkTopk, 0.2), 0.01, 1);
+  base.stepCache = TELA_STEP_CACHE_MODES.includes(raw.stepCache) ? raw.stepCache : "tea";
+  base.stepCacheThresh = clamp(num(raw.stepCacheThresh, 0.22), 0.01, 1);
+  base.reuse = raw.reuse !== false;
+  base.refCache = TELA_REF_CACHE_MODES.includes(raw.refCache) ? raw.refCache : "auto";
+  base.cudaGraph = raw.cudaGraph !== false;
+  return base;
 }
 
 function normalizedAssetIds(values, validIds) {
@@ -477,6 +583,19 @@ function normalizeState(raw) {
   base.secondPassModel = String(raw.secondPassModel || "");
   base.secondPassHighSteps = Math.max(1, Math.floor(num(raw.secondPassHighSteps, 4)));
   base.exportMode = raw.exportMode === "segments" ? "segments" : "all";
+  base.engineForce = ["auto","tela","comfyui"].includes(raw.engineForce) ? raw.engineForce : "auto";
+  base.telaAccel = normalizeTelaAccel(raw.telaAccel);
+  // Resolution selector: prefer the saved selection; otherwise infer from the
+  // node's current width/height widgets so an existing workflow keeps its size.
+  // ``_explicit`` records whether the workflow actually carried a resolution
+  // block, so older workflows (no block) can be backfilled from W/H instead of
+  // being silently defaulted to 16:9.
+  const rawRes = raw.resolution && typeof raw.resolution === "object" ? raw.resolution : null;
+  base.resolution = {
+    aspectRatio: normalizeAspectRatioLabel(rawRes?.aspectRatio),
+    megapixels: clampMegapixels(rawRes?.megapixels, DEFAULT_MEGAPIXELS),
+    _explicit: rawRes != null,
+  };
   base.selection.start = Math.max(0, num(raw.selection?.start, 0));
   base.selection.duration = Math.max(5 / 24, num(raw.selection?.duration, 5));
   base.videoAudioEnabled = raw.videoAudioEnabled !== false;
@@ -532,6 +651,12 @@ class TimelineDirectorUI {
     this.drag = null;
     this.snapGuide = null;
     this.generationSecondsWidget = this.node.widgets?.find(w => w.name === "generation_seconds");
+    this.widthWidget = this.node.widgets?.find(w => w.name === "width");
+    this.heightWidget = this.node.widgets?.find(w => w.name === "height");
+    // Backfill the resolution selector from the node's current width/height when
+    // the saved state carries no usable selection (older workflows). Done once at
+    // construction; afterwards the selector is the source of truth.
+    if (this.isPlanner) this._bootstrapResolutionFromWidgets();
     this._syncingGeneration = false;
     this.uploading = false;
     this.proxyRequests = new Map();
@@ -587,6 +712,106 @@ class TimelineDirectorUI {
     this._syncingGeneration = true;
     widget.value = seconds;
     try { widget.callback?.(seconds); } finally { this._syncingGeneration = false; }
+  }
+
+  // ── Resolution selector ──────────────────────────────────────────────
+  // The user picks an aspect preset + megapixel budget (or a custom W×H); we
+  // derive width/height and write them back to the node's width/height widgets,
+  // which are what the backend actually consumes. The selection itself is
+  // persisted in the timeline state so it survives reloads.
+
+  _bootstrapResolutionFromWidgets() {
+    const res = this.state.resolution || {};
+    // A workflow that actually carried a resolution block is honoured as-is.
+    // Older workflows (no block) get the normalizeState default (16:9 @ 0.4 MP),
+    // which may not match the node's stored W/H — backfill from the widgets so
+    // the selector reflects the size the workflow will actually render.
+    if (res._explicit) return;
+    const w = num(this.widthWidget?.value, 0);
+    const h = num(this.heightWidget?.value, 0);
+    if (w > 0 && h > 0) {
+      const label = inferAspectRatioLabel(w, h) || CUSTOM_ASPECT_RATIO;
+      this.state.resolution = {
+        aspectRatio: label,
+        megapixels: isCustomAspectRatio(label)
+          ? clampMegapixels(res.megapixels, DEFAULT_MEGAPIXELS)
+          : clampMegapixels((w * h) / (1024 * 1024), DEFAULT_MEGAPIXELS),
+        _explicit: true,
+      };
+    }
+  }
+
+  _setWidgetValue(widget, value) {
+    if (!widget) return;
+    widget.value = value;
+    widget.callback?.(value);
+  }
+
+  /** Write derived width/height to the node widgets + refresh the readout. */
+  _applyDerivedResolution(width, height, aspectLabel, mp) {
+    this._setWidgetValue(this.widthWidget, width);
+    this._setWidgetValue(this.heightWidget, height);
+    this._updateResolutionReadout(width, height, aspectLabel, mp);
+    this.node.setDirtyCanvas?.(true, true);
+  }
+
+  _updateResolutionReadout(width, height, aspectLabel, mp) {
+    const readout = this.root?.querySelector('[data-role="resolution-readout"]');
+    if (!readout) return;
+    const w = Math.round(num(width, 0));
+    const h = Math.round(num(height, 0));
+    if (w <= 0 || h <= 0) { readout.textContent = ""; return; }
+    readout.textContent = isCustomAspectRatio(aspectLabel)
+      ? tr("resolutionCustomApplied", { width: w, height: h })
+      : tr("resolutionApplied", { width: w, height: h, aspect: aspectLabel, mp: num(mp, DEFAULT_MEGAPIXELS) });
+  }
+
+  /** Apply a preset aspect + megapixels -> derived W/H on the widgets. */
+  applyResolutionSelector(aspectRatio = null, megapixels = null) {
+    const res = this.state.resolution || {};
+    const label = normalizeAspectRatioLabel(aspectRatio ?? res.aspectRatio ?? DEFAULT_ASPECT_RATIO);
+    const mp = clampMegapixels(megapixels ?? res.megapixels ?? DEFAULT_MEGAPIXELS);
+    this.state.resolution = { aspectRatio: label, megapixels: mp, _explicit: res._explicit === true };
+    if (isCustomAspectRatio(label)) {
+      // Entering custom mode: keep the current derived size as the custom base.
+      const w = snapResolutionDim(num(this.widthWidget?.value, 864), MINIMAX_CANVAS_MULTIPLE);
+      const h = snapResolutionDim(num(this.heightWidget?.value, 480), MINIMAX_CANVAS_MULTIPLE);
+      this._applyDerivedResolution(w, h, CUSTOM_ASPECT_RATIO, mp);
+      return { width: w, height: h, megapixels: mp, aspectRatio: CUSTOM_ASPECT_RATIO };
+    }
+    const resolved = resolutionFromSelector(label, mp, MINIMAX_CANVAS_MULTIPLE);
+    if (!resolved) return null;
+    this._applyDerivedResolution(resolved.width, resolved.height, resolved.aspectRatio, resolved.megapixels);
+    return resolved;
+  }
+
+  /** Apply an explicit custom W×H (snapped to 32). */
+  applyCustomResolution(width = null, height = null) {
+    const res = this.state.resolution || {};
+    const w = snapResolutionDim(width ?? num(this.widthWidget?.value, 864), MINIMAX_CANVAS_MULTIPLE);
+    const h = snapResolutionDim(height ?? num(this.heightWidget?.value, 480), MINIMAX_CANVAS_MULTIPLE);
+    this.state.resolution = { aspectRatio: CUSTOM_ASPECT_RATIO, megapixels: clampMegapixels(res.megapixels, DEFAULT_MEGAPIXELS), _explicit: res._explicit === true };
+    this._applyDerivedResolution(w, h, CUSTOM_ASPECT_RATIO, res.megapixels);
+    return { width: w, height: h, aspectRatio: CUSTOM_ASPECT_RATIO };
+  }
+
+  /** Show/hide the megapixels vs custom-W×H inputs and sync their values. */
+  syncResolutionControls() {
+    const res = this.state.resolution || {};
+    const isCustom = isCustomAspectRatio(res.aspectRatio);
+    const aspectSelect = this.root?.querySelector('[data-field="aspectRatio"]');
+    const mpWrap = this.root?.querySelector('[data-role="mp-wrap"]');
+    const customWrap = this.root?.querySelector('[data-role="custom-wh-wrap"]');
+    const mpInput = this.root?.querySelector('[data-field="megapixels"]');
+    const cwInput = this.root?.querySelector('[data-field="customWidth"]');
+    const chInput = this.root?.querySelector('[data-field="customHeight"]');
+    if (aspectSelect) aspectSelect.value = isCustom ? CUSTOM_ASPECT_RATIO : normalizeAspectRatioLabel(res.aspectRatio);
+    if (mpWrap) mpWrap.classList.toggle("hidden", isCustom);
+    if (customWrap) customWrap.classList.toggle("visible", isCustom);
+    if (mpInput && document.activeElement !== mpInput) mpInput.value = String(clampMegapixels(res.megapixels, DEFAULT_MEGAPIXELS));
+    if (cwInput) cwInput.value = String(Math.round(num(this.widthWidget?.value, 864)));
+    if (chInput) chInput.value = String(Math.round(num(this.heightWidget?.value, 480)));
+    this._updateResolutionReadout(this.widthWidget?.value, this.heightWidget?.value, res.aspectRatio, res.megapixels);
   }
 
   sync(updateGeneration = true) {
@@ -716,12 +941,19 @@ class TimelineDirectorUI {
         <button class="m3td-btn" data-action="split">${esc(tr("splitAtPlayhead"))}</button>
         <button class="m3td-btn danger" data-action="deleteSegment">${esc(tr("deleteCurrentSegment"))}</button>
         <button class="m3td-btn" data-action="insertSegmentBefore">${esc(tr("insertBeforeSegment"))}</button>
+        ${this.isPlanner?`<label class="m3td-field">${esc(tr("engineForce"))} <select class="m3td-engine-select" data-field="engineForce" title="${esc(tr("engineForceHint"))}"><option value="auto">${esc(tr("engineForceAuto"))}</option><option value="tela">${esc(tr("engineForceTela"))}</option><option value="comfyui">${esc(tr("engineForceComfyUI"))}</option></select></label>`:""}
+        ${this.isPlanner?`<span class="m3td-accel-status" data-role="accel-status" title="${esc(this.state.engineForce==="comfyui"?tr("accelAutoComfyHint"):tr("accelAutoTelaHint"))}">${esc(this.state.engineForce==="comfyui"?tr("accelAutoComfy"):tr("accelAutoTela"))}</span>`:""}
+        ${this.isPlanner?`<label class="m3td-field" title="${esc(tr("resolutionHint"))}">${esc(tr("resolutionLabel"))} <select class="m3td-resolution-select" data-field="aspectRatio">${RESOLUTION_ASPECTS.map(([label])=>`<option value="${esc(label)}">${esc(label)}</option>`).join("")}<option value="${esc(CUSTOM_ASPECT_RATIO)}">${esc(CUSTOM_ASPECT_RATIO)}</option></select></label>`:""}
+        ${this.isPlanner?`<label class="m3td-field m3td-mp-field" data-role="mp-wrap" title="${esc(tr("megapixelsHint"))}">${esc(tr("megapixelsLabel"))} <input data-field="megapixels" type="number" min="${MIN_MEGAPIXELS}" max="${MAX_MEGAPIXELS}" step="0.1" style="width:56px"></label>`:""}
+        ${this.isPlanner?`<span class="m3td-field m3td-custom-wh" data-role="custom-wh-wrap">${esc(tr("customWhLabel"))} <input data-field="customWidth" type="number" min="32" max="16384" step="32" style="width:64px"> × <input data-field="customHeight" type="number" min="32" max="16384" step="32" style="width:64px"></span>`:""}
+        ${this.isPlanner?`<span class="m3td-resolution-readout" data-role="resolution-readout" title="${esc(tr("resolutionReadoutHint"))}"></span>`:""}
         <span class="m3td-spacer"></span><span class="m3td-status">${esc(tr("ready"))}</span>
+        <span class="m3td-engine-lights" data-role="engine-lights"><span class="m3td-engine-label">Tela</span><span class="m3td-engine-light" data-engine="tela" title="Tela"></span><span class="m3td-engine-label">ComfyUI</span><span class="m3td-engine-light" data-engine="comfyui" title="ComfyUI"></span></span>
         <span class="m3td-progress"><i></i></span>
       </div>
       <div class="m3td-settings">
         <label class="m3td-field">${esc(tr("selectionStart"))} <input data-field="selectionStart" type="number" min="0" step="0.04"></label>
-        <label class="m3td-field">${esc(tr("referenceDuration"))} <input data-field="selectionDuration" type="number" min="0.21" step="0.04"></label>
+        <label class="m3td-field">${esc(tr("selectionEnd"))} <input data-field="selectionEnd" type="number" min="0" step="0.04"></label>
         <label class="m3td-field">${esc(tr("zoom"))} <input data-field="zoom" type="range" min="24" max="180" step="4"></label>
         <button class="m3td-btn" data-action="fit">${esc(tr("fitAll"))}</button>
         <button class="m3td-btn" data-action="fitGap">${esc(tr("matchNearestGap"))}</button>
@@ -755,6 +987,15 @@ class TimelineDirectorUI {
           </div>
           <div class="m3td-preview-note">${esc(tr("previewNote"))}</div>
         </div>
+        <div class="m3td-preview-final">
+          <div class="m3td-final-screen"><video class="m3td-final-video" muted playsinline preload="metadata"></video><div class="m3td-final-empty">${esc(tr("finalVideoEmpty"))}</div></div>
+          <div class="m3td-final-bar">
+            <span class="m3td-final-title">${esc(tr("finalVideoTitle"))}</span>
+            <span class="m3td-final-name"></span>
+            <button class="m3td-final-btn" data-action="finalVideoPlay" type="button">${esc(tr("finalVideoPlay"))}</button>
+            <button class="m3td-final-btn" data-action="finalVideoClear" type="button">${esc(tr("finalVideoClear"))}</button>
+          </div>
+        </div>
       </div>
       <div class="m3td-assets">
         <section class="m3td-bin"><div class="m3td-bin-title"><span>${esc(tr("independentImages",{count:0}))}</span><span>${esc(tr("dragSortPictures"))}</span></div><div class="m3td-bin-list" data-bin="images"></div></section>
@@ -774,6 +1015,10 @@ class TimelineDirectorUI {
     this.viewport = this.root.querySelector(".m3td-viewport");
     this.status = this.root.querySelector(".m3td-status");
     this.progress = this.root.querySelector(".m3td-progress i");
+    this.engineLights = {
+      tela: this.root.querySelector('[data-engine="tela"]'),
+      comfyui: this.root.querySelector('[data-engine="comfyui"]'),
+    };
     this.inspector = this.root.querySelector(".m3td-inspector");
     this.previewVideo = this.root.querySelector(".m3td-preview-video");
     this.previewGen = this.root.querySelector(".m3td-preview-gen");
@@ -781,6 +1026,12 @@ class TimelineDirectorUI {
     this.previewTime = this.root.querySelector(".m3td-preview-time");
     this.previewName = this.root.querySelector(".m3td-preview-name");
     this.previewPlay = this.root.querySelector('[data-action="previewPlay"]');
+    this.finalVideo = this.root.querySelector(".m3td-final-video");
+    this.finalVideoEmpty = this.root.querySelector(".m3td-final-empty");
+    this.finalVideoName = this.root.querySelector(".m3td-final-name");
+    this.finalVideoPlayBtn = this.root.querySelector('[data-action="finalVideoPlay"]');
+    this.finalVideoClearBtn = this.root.querySelector('[data-action="finalVideoClear"]');
+    this.finalVideoUrl = "";
     this.genStageEl = this.root.querySelector('[data-role="gen-stage"]');
     this.stageSegEl = this.root.querySelector('[data-role="stage-seg"]');
     this.stageRows = this.genStageEl ? Array.from(this.genStageEl.querySelectorAll("[data-stage]")) : [];
@@ -818,6 +1069,8 @@ class TimelineDirectorUI {
       this.setStatus(tr(this.state.videoAudioEnabled ? "audioReferenceOn" : "audioReferenceOff"));
     };
     this.previewVideo.ontimeupdate = () => this.followPreviewPlayback();
+    if(this.finalVideoPlayBtn)this.finalVideoPlayBtn.onclick=()=>this.toggleFinalPlayback();
+    if(this.finalVideoClearBtn)this.finalVideoClearBtn.onclick=()=>this.clearFinalVideo();
     for (const input of this.root.querySelectorAll("[data-upload]")) {
       if(input.dataset.upload==="pack")continue;
       input.onchange = async () => {
@@ -833,13 +1086,18 @@ class TimelineDirectorUI {
       if(file)await this.importDirectorPack(file);
     };
     const startInput = this.root.querySelector('[data-field="selectionStart"]');
-    const durInput = this.root.querySelector('[data-field="selectionDuration"]');
+    const durInput = this.root.querySelector('[data-field="selectionEnd"]');
     const zoomInput = this.root.querySelector('[data-field="zoom"]');
     const segmentCountInput = this.root.querySelector('[data-field="segmentCount"]');
     const secondPassInput = this.root.querySelector('[data-field="secondPass"]');
     const secondPassModelInput = this.root.querySelector('[data-field="secondPassModel"]');
     const secondPassHighStepsInput = this.root.querySelector('[data-field="secondPassHighSteps"]');
     const exportModeSelect = this.root.querySelector('[data-field="exportMode"]');
+    const engineForceSelect = this.root.querySelector('[data-field="engineForce"]');
+    const aspectSelect = this.root.querySelector('[data-field="aspectRatio"]');
+    const mpInput = this.root.querySelector('[data-field="megapixels"]');
+    const customWidthInput = this.root.querySelector('[data-field="customWidth"]');
+    const customHeightInput = this.root.querySelector('[data-field="customHeight"]');
     this.root.addEventListener("input", event => {
       if(this.hasSegmentWindows()&&(event.target===startInput||event.target===durInput))return;
       if (event.target === startInput) {
@@ -847,7 +1105,8 @@ class TimelineDirectorUI {
         this.playhead = this.state.selection.start;
         this.sync();
       } else if (event.target === durInput) {
-        this.state.selection.duration = Math.max(5/24, num(durInput.value, 5));
+        // The field shows the selection END (start + duration); store as duration.
+        this.state.selection.duration = Math.max(5/24, num(durInput.value, 5) - this.state.selection.start);
         this.sync();
       } else if (event.target === segmentCountInput) {
         this.segmentCountDraft=clamp(Math.floor(num(segmentCountInput.value,1)),1,64);
@@ -868,10 +1127,88 @@ class TimelineDirectorUI {
         this.state.exportMode = exportModeSelect.value === "segments" ? "segments" : "all";
         this.sync(false);
         this.setStatus(tr(this.state.exportMode === "segments" ? "exportModeSegmentsOn" : "exportModeAllOn"));
+      } else if (engineForceSelect && event.target === engineForceSelect) {
+        this.state.engineForce = ["auto","tela","comfyui"].includes(engineForceSelect.value) ? engineForceSelect.value : "auto";
+        this.sync(false);
+        this.setStatus(tr("accelEngineHint",{engine:tr("engineForce"+(this.state.engineForce[0].toUpperCase()+this.state.engineForce.slice(1)))}));
+      } else if (mpInput && event.target === mpInput) {
+        // Live megapixel typing: only apply complete values; incomplete drafts
+        // ("0", "0.") are left alone so the field is not snapped back mid-typing.
+        const parsed = parseMegapixelsInput(mpInput.value);
+        if (parsed != null) {
+          this.state.resolution = this.state.resolution || {};
+          this.state.resolution.megapixels = parsed;
+          if (isCustomAspectRatio(this.state.resolution.aspectRatio)) {
+            this.state.resolution.megapixels = parsed;
+          } else {
+            this.applyResolutionSelector(null, parsed);
+          }
+          this.sync(false);
+        }
+      } else if ((customWidthInput && event.target === customWidthInput) || (customHeightInput && event.target === customHeightInput)) {
+        this.applyCustomResolution(
+          customWidthInput ? num(customWidthInput.value, num(this.widthWidget?.value, 864)) : null,
+          customHeightInput ? num(customHeightInput.value, num(this.heightWidget?.value, 480)) : null,
+        );
+        this.sync(false);
       }
     });
+    // Aspect dropdown: switching presets recomputes W/H; switching to custom keeps
+    // the current derived size as the custom base.
+    if (aspectSelect) {
+      aspectSelect.onchange = () => {
+        const value = aspectSelect.value;
+        if (isCustomAspectRatio(value)) {
+          this.applyCustomResolution(num(this.widthWidget?.value, 864), num(this.heightWidget?.value, 480));
+        } else {
+          this.applyResolutionSelector(value, null);
+        }
+        this.sync(false);
+        this.render();
+        const res = this.state.resolution || {};
+        this.setStatus(isCustomAspectRatio(res.aspectRatio)
+          ? tr("resolutionCustomApplied", { width: Math.round(num(this.widthWidget?.value, 0)), height: Math.round(num(this.heightWidget?.value, 0)) })
+          : tr("resolutionApplied", { width: Math.round(num(this.widthWidget?.value, 0)), height: Math.round(num(this.heightWidget?.value, 0)), aspect: res.aspectRatio, mp: num(res.megapixels, DEFAULT_MEGAPIXELS) }));
+      };
+    }
+    // Megapixel field: clamp/restore on blur or Enter (handles incomplete drafts).
+    if (mpInput) {
+      const commitMp = () => {
+        const parsed = parseMegapixelsInput(mpInput.value);
+        const restored = clampMegapixels(parsed ?? this.state.resolution?.megapixels ?? DEFAULT_MEGAPIXELS);
+        mpInput.value = String(restored);
+        this.state.resolution = this.state.resolution || {};
+        this.state.resolution.megapixels = restored;
+        if (!isCustomAspectRatio(this.state.resolution.aspectRatio)) this.applyResolutionSelector(null, restored);
+        this.sync(false);
+        this.render();
+      };
+      mpInput.onchange = commitMp;
+      mpInput.onblur = commitMp;
+      mpInput.onkeydown = e => { e.stopPropagation(); if (e.key === "Enter") commitMp(); };
+    }
+    // Custom W/H fields: commit on change/blur (snap to 32).
+    for (const field of [customWidthInput, customHeightInput]) {
+      if (!field) continue;
+      const commitCustom = () => {
+        this.applyCustomResolution(
+          num(customWidthInput?.value, num(this.widthWidget?.value, 864)),
+          num(customHeightInput?.value, num(this.heightWidget?.value, 480)),
+        );
+        this.sync(false);
+        this.render();
+      };
+      field.onchange = commitCustom;
+      field.onblur = commitCustom;
+      field.onkeydown = e => { e.stopPropagation(); if (e.key === "Enter") commitCustom(); };
+    }
     startInput.onchange = () => {if(this.hasSegmentWindows())this.editActiveWindow("move",num(startInput.value)*24);else this.render();};
-    durInput.onchange = () => {if(this.hasSegmentWindows())this.editActiveWindow("right",this.activeWindow().startFrame+num(durInput.value)*24);else this.render();};
+    // durInput holds the selection END (seconds); convert back to a duration.
+    durInput.onchange = () => {
+      const duration = Math.max(5/24, num(durInput.value, 5) - this.state.selection.start);
+      if(this.hasSegmentWindows()) this.editActiveWindow("right", this.activeWindow().startFrame + duration*24);
+      else this.render();
+    };
     zoomInput.oninput = () => { this.zoom = num(zoomInput.value, 64); this.renderTimeline(); };
     this.timelinePointerDown = e => {
       if (e.pointerType === "mouse" && e.button !== 0) return;
@@ -969,8 +1306,22 @@ class TimelineDirectorUI {
     this.root.addEventListener("drop", receiveFiles, true);
   }
 
-  timelineDuration() {
-    let end = this.state.selection.start + this.state.selection.duration;
+  // (The per-switch input handler was removed together with the panel; the
+  // engine selector alone drives acceleration now.)
+
+  // The panel is hidden: acceleration follows the engine selector automatically.
+  // Show which profile the current engine choice maps to so the user can see
+  // what will happen without a wall of switches.
+  renderTelaAccel() {
+    const badge = this.root.querySelector('[data-role="accel-status"]');
+    if (!badge) return;
+    const engine = this.state.engineForce || "auto";
+    const key = engine === "comfyui" ? "accelAutoComfy" : "accelAutoTela";
+    badge.textContent = tr(key);
+    badge.title = tr(engine === "comfyui" ? "accelAutoComfyHint" : "accelAutoTelaHint");
+  }
+
+  timelineDuration() {    let end = this.state.selection.start + this.state.selection.duration;
     if(this.hasSegmentWindows())end=Math.max(end,this.state.segmentConfig.segments.at(-1).endFrame/24);
     for (const clip of this.state.videoClips) end = Math.max(end, clip.start + clip.duration);
     return Math.max(10, end + 1);
@@ -994,7 +1345,11 @@ class TimelineDirectorUI {
     }
     const exportModeSelect=this.root.querySelector('[data-field="exportMode"]');
     if(exportModeSelect)exportModeSelect.value=this.state.exportMode==="segments"?"segments":"all";
-    this.root.querySelector('[data-field="selectionDuration"]').value = this.state.selection.duration.toFixed(2);
+    const engineForceSelect=this.root.querySelector('[data-field="engineForce"]');
+    if(engineForceSelect)engineForceSelect.value=["auto","tela","comfyui"].includes(this.state.engineForce)?this.state.engineForce:"auto";
+    this.renderTelaAccel();
+    this.syncResolutionControls();
+    this.root.querySelector('[data-field="selectionEnd"]').value = (this.state.selection.start + this.state.selection.duration).toFixed(2);
     this.root.querySelector('[data-field="zoom"]').value = this.zoom;
     this.root.querySelector('[data-field="segmentCount"]').value = this.segmentCountDraft;
     this.renderGlobalPromptState();
@@ -1034,6 +1389,8 @@ class TimelineDirectorUI {
   }
 
   scheduleNodeHeightSync() {
+    // 独立软件模式下面板不在节点里，节点高度无需跟随面板。
+    if (this.root?.classList?.contains("m3td-standalone")) return;
     cancelAnimationFrame(this.layoutRAF);
     this.layoutRAF = requestAnimationFrame(() => {
       this.node.__m3tdSyncPrompt?.();
@@ -1203,7 +1560,7 @@ class TimelineDirectorUI {
       this.setStatus(tr("proxyReady",{name:clip.name}));
       return clip.proxy;
     })().catch(error => {
-      console.error("[MiniMaxH3TimelineDirector] preview proxy", error);
+      console.error("[xiaoneng_director] preview proxy", error);
       this.previewEmpty.textContent = tr("proxyFailed",{error:error.message});
       this.setStatus(tr("previewFailed",{error:error.message}));
       throw error;
@@ -1402,9 +1759,9 @@ class TimelineDirectorUI {
       if (this.snapGuide != null) snap.style.left = `${this.snapGuide * this.zoom}px`;
     }
     const startInput = this.root.querySelector('[data-field="selectionStart"]');
-    const durationInput = this.root.querySelector('[data-field="selectionDuration"]');
+    const durationInput = this.root.querySelector('[data-field="selectionEnd"]');
     if (startInput) startInput.value = this.state.selection.start.toFixed(2);
-    if (durationInput) durationInput.value = this.state.selection.duration.toFixed(2);
+    if (durationInput) durationInput.value = (this.state.selection.start + this.state.selection.duration).toFixed(2);
 
     const clip = this.drag?.kind === "clip" ? this.drag.clip : null;
     if (clip) {
@@ -1937,6 +2294,16 @@ class TimelineDirectorUI {
   }
 
   setStatus(message, progress=null) { this.status.textContent=message; if(progress!=null)this.progress.style.width=`${clamp(progress,0,1)*100}%`; }
+  setEngine(name) {
+    const tela=this.engineLights&&this.engineLights.tela;
+    const comfyui=this.engineLights&&this.engineLights.comfyui;
+    if(!tela||!comfyui)return;
+    tela.classList.remove("on-tela");
+    comfyui.classList.remove("on-comfyui");
+    const n=(name||"").toLowerCase();
+    if(n.includes("tela"))tela.classList.add("on-tela");
+    else if(n.includes("comfyui")||n.includes("selflift"))comfyui.classList.add("on-comfyui");
+  }
   // 生成阶段进度面板（模型加载 / 低清采样 / 高清采样 / VAE 解码）。
   // 复用段进度事件的 stage 字段，前面的阶段自动标记完成，当前阶段高亮闪烁。
   static get STAGE_ORDER() { return ["model_load", "low_sample", "high_sample", "vae_decode"]; }
@@ -2001,19 +2368,23 @@ class TimelineDirectorUI {
     const phase = String(detail?.phase || "");
     const segment = Math.max(0, num(detail?.segment));
     const total = Math.max(0, num(detail?.segment_total));
-    // 阶段文字进度（phase=stage）：广播阶段给面板，同时点亮对应 GEN N 段。
-    if (detail?.stage != null) {
-      this.setGenStage(detail);
-      if (detail.stage === "done") return;
-    }
+    // 任务结束事件必须最先处理：后端 finish 事件同时带 stage="done"，
+    // 若先判断 stage 就会在这里提前 return，引擎指示灯永远等不到熄灭。
     if (phase === "finish") {
       this.genSegment = -1;
+      this.setEngine("");
       this.setGenStage({stage: "done", segment, segment_total: total});
       this.clearGenPreview();
       this.setStatus("", 1);
       this.renderTimeline();
       this.syncGenTabHighlight();
       return;
+    }
+    if (detail?.engine) this.setEngine(detail.engine);
+    // 阶段文字进度（phase=stage）：广播阶段给面板，同时点亮对应 GEN N 段。
+    if (detail?.stage != null) {
+      this.setGenStage(detail);
+      if (detail.stage === "done") { this.setEngine(""); return; }
     }
     if (segment < 1) return;
     this.genSegment = segment;
@@ -2025,6 +2396,8 @@ class TimelineDirectorUI {
     const hadSegment = this.genSegment !== -1;
     this.genSegment = -1;
     this.resetGenStage();
+    // 兜底：队列被取消或异常中断时同样熄灭引擎指示灯。
+    this.setEngine("");
     if (hadSegment) { this.renderTimeline(); this.syncGenTabHighlight(); }
   }
 
@@ -2072,6 +2445,63 @@ class TimelineDirectorUI {
     if (wasActive) this.schedulePreviewUpdate(true);
   }
 
+  // 成片播放区：渲染完成后由 onExecuted 钩子调用，把保存的视频放进
+  // 「低清视频监看」右侧的独立播放区（不占用监看面板本身）。
+  showFinalVideo(entry) {
+    if (!this.finalVideo) return;
+    const filename = String(entry?.filename || "");
+    const subfolder = String(entry?.subfolder || "");
+    const type = String(entry?.type || "output");
+    if (!filename) return;
+    const url = `/view?filename=${encodeURIComponent(filename)}&subfolder=${encodeURIComponent(subfolder)}&type=${encodeURIComponent(type)}`;
+    if (url === this.finalVideoUrl) return; // 同一文件重复推送不重设 src
+    this.finalVideoUrl = url;
+    try { this.finalVideo.pause(); } catch (_) { /* ignore */ }
+    this.finalVideo.src = url;
+    this.finalVideo.style.display = "block";
+    if (this.finalVideoEmpty) this.finalVideoEmpty.style.display = "none";
+    if (this.finalVideoName) this.finalVideoName.textContent = filename;
+    this.setFinalPlayButton(false);
+    const autoplay = (this.node.widgets || []).some((w) => w.name === "autoplay" && w.value === true);
+    if (autoplay) {
+      const p = this.finalVideo.play?.();
+      if (p?.catch) p.catch(() => { /* 自动播放被拦截时保持暂停 */ });
+    }
+  }
+
+  clearFinalVideo() {
+    if (!this.finalVideo) return;
+    this.finalVideoUrl = "";
+    try { this.finalVideo.pause(); } catch (_) { /* ignore */ }
+    this.finalVideo.removeAttribute("src");
+    this.finalVideo.style.display = "none";
+    if (this.finalVideoEmpty) {
+      this.finalVideoEmpty.style.display = "block";
+      this.finalVideoEmpty.textContent = tr("finalVideoEmpty");
+    }
+    if (this.finalVideoName) this.finalVideoName.textContent = "";
+    this.setFinalPlayButton(false);
+  }
+
+  toggleFinalPlayback() {
+    if (!this.finalVideo) return;
+    if (!this.finalVideo.src) return;
+    if (this.finalVideo.paused) {
+      const p = this.finalVideo.play?.();
+      if (p?.catch) p.catch(() => { /* ignore */ });
+      this.setFinalPlayButton(true);
+    } else {
+      this.finalVideo.pause();
+      this.setFinalPlayButton(false);
+    }
+  }
+
+  setFinalPlayButton(playing) {
+    if (this.finalVideoPlayBtn) {
+      this.finalVideoPlayBtn.textContent = playing ? tr("finalVideoPause") : tr("finalVideoPlay");
+    }
+  }
+
   applyPresetPayload(payload) {
     if(!payload?.timeline||typeof payload.timeline!=="object")throw new Error("Preset timeline is missing");
     this.state=normalizeState(payload.timeline);
@@ -2094,6 +2524,20 @@ class TimelineDirectorUI {
         this._syncingGeneration=true;
         try{widget.callback?.(value);}finally{this._syncingGeneration=false;}
       }else widget.callback?.(value);
+    }
+    // Re-sync the resolution selector to the preset's W/H. A preset may carry a
+    // saved resolution selection (honoured as-is); otherwise infer from W/H.
+    if(this.isPlanner){
+      const presetRes=payload.timeline?.resolution;
+      const w=num(this.widthWidget?.value,0), h=num(this.heightWidget?.value,0);
+      if(presetRes&&typeof presetRes==="object"&&!isCustomAspectRatio(presetRes.aspectRatio)&&w>0&&h>0){
+        this.state.resolution={aspectRatio:normalizeAspectRatioLabel(presetRes.aspectRatio),megapixels:clampMegapixels(presetRes.megapixels,DEFAULT_MEGAPIXELS)};
+        this.applyResolutionSelector(this.state.resolution.aspectRatio,this.state.resolution.megapixels);
+      }else if(w>0&&h>0){
+        const label=inferAspectRatioLabel(w,h)||CUSTOM_ASPECT_RATIO;
+        this.state.resolution={aspectRatio:label,megapixels:isCustomAspectRatio(label)?clampMegapixels(presetRes?.megapixels,DEFAULT_MEGAPIXELS):clampMegapixels((w*h)/(1024*1024),DEFAULT_MEGAPIXELS)};
+        if(!isCustomAspectRatio(label))this.applyResolutionSelector(label,this.state.resolution.megapixels);
+      }
     }
     this.sync(false);
     this.render();
@@ -2126,6 +2570,7 @@ class TimelineDirectorUI {
     }
     this.clearGenProgress();
     this.clearGenPreview();
+    try{this.clearFinalVideo();}catch(_){}
     this.sync(false);
     this.render();
     this.setStatus(tr("newProjectDone"),1);
@@ -2155,7 +2600,7 @@ class TimelineDirectorUI {
       setTimeout(()=>URL.revokeObjectURL(url),1000);
       this.setStatus(tr("packExported",{count:(this.state.images?.length||0)+(this.state.audios?.length||0)+(this.state.videoClips?.length||0)}));
     }catch(error){
-      console.error("[MiniMaxH3TimelineDirector] Pack export failed",error);
+      console.error("[xiaoneng_director] Pack export failed",error);
       this.setStatus(tr("packExportFailed",{error:error.message}));
     }finally{this.uploading=false;setTimeout(()=>{this.progress.style.width="0";},800);}
   }
@@ -2195,10 +2640,10 @@ class TimelineDirectorUI {
           this.setStatus(tr("packImportCacheCleared",{count:cleared.deleted}),1);
         }
       }catch(cacheError){
-        console.warn("[MiniMaxH3TimelineDirector] post-import cache cleanup skipped",cacheError);
+        console.warn("[xiaoneng_director] post-import cache cleanup skipped",cacheError);
       }
     }catch(error){
-      console.error("[MiniMaxH3TimelineDirector] Pack import failed",error);
+      console.error("[xiaoneng_director] Pack import failed",error);
       this.setStatus(tr("packImportFailed",{error:error.message}));
     }finally{this.uploading=false;setTimeout(()=>{this.progress.style.width="0";},800);}
   }
@@ -2243,7 +2688,7 @@ class TimelineDirectorUI {
       if(!options.quiet)this.setStatus(tr("cacheCleared",{count:result.deleted,size:formatBytes(result.freed)})+note,1);
       return {...result,note};
     }catch(error){
-      console.error("[MiniMaxH3TimelineDirector] Cache clear failed",error);
+      console.error("[xiaoneng_director] Cache clear failed",error);
       if(!options.quiet)this.setStatus(tr("clearCacheFailed",{error:error.message}),0);
       return false;
     }finally{this.clearingCache=false;setTimeout(()=>{this.progress.style.width="0";},800);}
@@ -2295,7 +2740,7 @@ class TimelineDirectorUI {
         if(this.state.segmentConfig.count===1&&this.state.segmentConfig.segments[0].audios.length<MAX_SEGMENT_AUDIOS)this.state.segmentConfig.segments[0].audios.push(asset.id);
       }
       this.sync();this.render();this.setStatus(tr("addedFile",{name:file.name}),1);
-    }catch(error){console.error("[MiniMaxH3TimelineDirector]",error);this.setStatus(tr("failed",{error:error.message}),0);}
+    }catch(error){console.error("[xiaoneng_director]",error);this.setStatus(tr("failed",{error:error.message}),0);}
     finally{this.uploading=false;setTimeout(()=>{this.progress.style.width="0";},800);}
   }
 
@@ -2328,7 +2773,7 @@ function broadcastGenProgress(detail){
   for(const node of nodes){
     const ui=node?.__m3td;
     if(ui&&typeof ui.setGenProgress==="function"){
-      try{ui.setGenProgress(detail);}catch(error){console.warn("[MiniMaxH3TimelineDirector] progress",error);}
+      try{ui.setGenProgress(detail);}catch(error){console.warn("[xiaoneng_director] progress",error);}
     }
   }
 }
@@ -2355,7 +2800,7 @@ api.addEventListener("minimax_h3_timeline_preview",event=>{
   for(const node of nodes){
     const ui=node?.__m3td;
     if(ui&&typeof ui.showGenPreview==="function"){
-      try{ui.showGenPreview(detail);}catch(error){console.warn("[MiniMaxH3TimelineDirector] preview",error);}
+      try{ui.showGenPreview(detail);}catch(error){console.warn("[xiaoneng_director] preview",error);}
     }
   }
 });
@@ -2365,6 +2810,10 @@ function clearAllGenPreview(){
     const ui=node?.__m3td;
     if(ui&&typeof ui.clearGenPreview==="function"){
       try{ui.clearGenPreview();}catch(_){}
+    }
+    // 队列结束/取消时清空成片播放区，避免残留上一次的视频。
+    if(ui&&typeof ui.clearFinalVideo==="function"){
+      try{ui.clearFinalVideo();}catch(_){}
     }
   }
 }
@@ -2385,6 +2834,7 @@ app.registerExtension({
         : [];
       return;
     }
+    if(DEV_ONLY_NODE_NAMES.has(nodeData.name))return;
     if(nodeData.name==="MiniMaxH3FiniteSegmentSampler"){
       const originalConfigure=nodeType.prototype.onConfigure;
       nodeType.prototype.onConfigure=function(info){
@@ -2436,6 +2886,31 @@ app.registerExtension({
         this.__m3tdHideTimelineWidget();
       }
       this.size=[Math.max(this.size?.[0]||0,860),this.size?.[1]||0];
+      // 导演台内建视频预览：子图 OUTPUT_NODE（save_video）的 executed 事件带
+      // display_node 指回本节点，前端已把输出按 display_node 归并进本节点；
+      // 这里负责记录（随工作流保存）、载入还原、自动播放/悬停出声与尺寸钉住。
+      try{ setupDirectorPreview(this); }catch(e){ console.warn("[H3导演台] 视频预览初始化失败",e); }
+      // 高级参数控件隐藏（值保留）：Nodes 2.0 会在布局时重建 DOM 部件，
+      // 与 timeline_data 同样用幂等隐藏器在每次生命周期事件后反复执行。
+      this.__m3tdHideAdvancedWidgets=()=>{ try{ hideDirectorAdvancedWidgets(this); }catch(_){} };
+      this.__m3tdHideAdvancedWidgets();
+      // 子图 OUTPUT_NODE 完成后前端把输出按 display_node 归并进本节点；
+      // 这里把它记进 properties（随工作流/剪贴板走），载入时再还原。
+      const originalExecuted=nodeType.prototype.onExecuted;
+      nodeType.prototype.onExecuted=function(output){
+        try{ rememberDirectorOutput(this,output); }catch(_){}
+        // 成片播放区：子图 OUTPUT_NODE 保存完成后，前端按 display_node 把
+        // 输出归并进本节点，这里把视频放进监看栏右侧的成片播放区。
+        try{
+          const ui=this.__m3td;
+          if(ui&&typeof ui.showFinalVideo==="function"){
+            const list=output?.images||output?.video||[];
+            const entry=Array.isArray(list)?list[0]:list;
+            if(entry&&entry.filename)ui.showFinalVideo(entry);
+          }
+        }catch(_){}
+        return originalExecuted?.apply(this,arguments);
+      };
       const root=document.createElement("div");
       const directorWidget=this.addDOMWidget("minimax_h3_timeline","div",root,{serialize:false,hideOnZoom:false});
       requestAnimationFrame(()=>root.parentElement?.classList.add("m3td-widget-host"));
@@ -2499,7 +2974,7 @@ app.registerExtension({
       }
       // The Vue DOM widget can mount one or more frames after onNodeCreated.
       // Retry after mount; subsequent resize/configure hooks keep it hidden.
-      for(const delay of [0,50,250,1000])setTimeout(()=>this.__m3tdHideTimelineWidget?.(),delay);
+      for(const delay of [0,50,250,1000])setTimeout(()=>{this.__m3tdHideTimelineWidget?.();this.__m3tdHideAdvancedWidgets?.();},delay);
       requestAnimationFrame(()=>{
         this.__m3td?.scheduleNodeHeightSync();
         const computed=this.computeSize?.()||[860,820];
@@ -2519,10 +2994,10 @@ app.registerExtension({
         this.properties.m3tdPromptHeight=Math.max(60,(Number(this.__m3tdResizeStartPromptHeight)||120)+pointerDelta/scale);
         this.__m3tdSyncPrompt?.();
       }
-      this.__m3tdHideTimelineWidget?.();this.__m3td?.scheduleNodeHeightSync();return result;
+      this.__m3tdHideTimelineWidget?.();this.__m3tdHideAdvancedWidgets?.();this.__m3td?.scheduleNodeHeightSync();return result;
     };
     const originalConfigure=nodeType.prototype.onConfigure;
-    nodeType.prototype.onConfigure=function(){const result=originalConfigure?.apply(this,arguments);setTimeout(()=>{this.__m3tdHideTimelineWidget?.();this.__m3td?.reload();this.__m3td?.scheduleNodeHeightSync();},0);return result;};
+    nodeType.prototype.onConfigure=function(){const result=originalConfigure?.apply(this,arguments);setTimeout(()=>{this.__m3tdHideTimelineWidget?.();this.__m3tdHideAdvancedWidgets?.();this.__m3td?.reload();this.__m3td?.scheduleNodeHeightSync();try{restoreDirectorPreview(this);}catch(_){}},0);return result;};
     const originalRemoved=nodeType.prototype.onRemoved;
     nodeType.prototype.onRemoved=function(){
       document.removeEventListener("wheel",this.__m3tdPromptWheel,true);

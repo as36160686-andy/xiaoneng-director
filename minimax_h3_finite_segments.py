@@ -3,8 +3,11 @@
 from __future__ import annotations
 import os
 import gc
+import logging
+import time
 
 import copy
+import datetime as _dt
 import hashlib
 import json
 import re
@@ -235,6 +238,8 @@ def _segment_cache_key(
         "second_pass_model": str(finite.get("second_pass_model") or ""),
         "second_pass_high_steps": finite.get("second_pass_high_steps"),
         "target_output_frames": int(finite.get("target_output_frames") or 0),
+        "engine_force": resolve_engine_force(finite),
+        "comfy_accelerators": accelerators_enabled_for_engine(resolve_engine_force(finite)),
         "model": _model_fingerprint(model, sampler, sigmas),
     }
     raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
@@ -922,6 +927,8 @@ class MiniMaxH3SegmentProgress(io.ComfyNode):
                 io.Int.Input("segment_total", default=1, min=0, max=4095, force_input=True),
                 io.String.Input("phase", default="sample", force_input=True),
                 io.String.Input("segment_label", default="", force_input=True),
+                io.String.Input("engine", default="", force_input=True,
+                                tooltip="Internal: engine in use (tela/comfyui) for the director indicator light."),
             ],
             outputs=[io.Latent.Output()],
         )
@@ -929,7 +936,7 @@ class MiniMaxH3SegmentProgress(io.ComfyNode):
     @classmethod
     def execute(
         cls, latent=None, any_input=None, segment=1, segment_total=1,
-        phase="sample", segment_label="",
+        phase="sample", segment_label="", engine="",
     ):
         del any_input  # execution-order dependency only
         seg = int(segment)
@@ -950,6 +957,9 @@ class MiniMaxH3SegmentProgress(io.ComfyNode):
             "phase_label": phase_label,
             "segment_label": str(segment_label),
         }
+        # 引擎指示灯：段进度事件普遍带 engine，任何采样路径都能点亮正确的灯。
+        if engine:
+            payload["engine"] = str(engine)
         # finish 时附带 stage=done，让前端的「生成阶段进度」面板标记全部完成。
         if phase == "finish":
             try:
@@ -983,7 +993,7 @@ class MiniMaxH3SegmentPreviewPush(io.ComfyNode):
     ComfyUI executes the expanded nodes.  This pass-through node is spliced right
     after each segment's ``VAEDecode``: when it executes, that segment's frames
     are ready, so we sample a handful of them, shrink to a low-resolution animated
-    WebP, and push a WebSocket event that the timeline director reuses in its
+    WebP, and push a WebSocket event that the xiaoneng_director reuses in its
     existing low-resolution monitor panel.  Pure passthrough — never alters the
     image chain, and preview failures never fail the run.
     """
@@ -1143,6 +1153,38 @@ def _selflift_settings(
         "transition_step": transition, "lowres_scale": 0.5,
         "rho": 0.0, "w_min": 0.5, "w_max": 1.0,
         "upscaler_model": selected,
+    }
+
+
+def _engine_force_settings(finite: dict) -> dict:
+    """Pass the director's engine choice into the expanded SelfLift sampler."""
+    return {"engine_force": resolve_engine_force(finite)}
+
+
+def _tela_accel_settings(finite: dict) -> dict:
+    """Pass Tela's native-acceleration switches into the expanded sampler.
+
+    The director UI stores them in ``timeline.telaAccel``; this maps them onto
+    the sampler node's ``tela_*`` inputs. A missing block yields the defaults
+    (acceleration on), which is what the user explicitly asked for.
+    """
+    try:
+        from .tela_handoff import accel_config_from_plan
+
+        cfg = accel_config_from_plan(finite)
+    except Exception:
+        cfg = None
+    if cfg is None:
+        return {}
+    return {
+        "tela_accel_enabled": bool(cfg.enabled),
+        "tela_spark": bool(cfg.spark),
+        "tela_spark_topk": float(cfg.spark_topk),
+        "tela_step_cache": str(cfg.step_cache),
+        "tela_step_cache_thresh": float(cfg.step_cache_thresh),
+        "tela_reuse": bool(cfg.reuse),
+        "tela_ref_cache": str(cfg.ref_cache),
+        "tela_cuda_graph": bool(cfg.cuda_graph),
     }
 
 
@@ -1559,6 +1601,334 @@ def _prepare_timeline_segments(source):
         "second_pass_model": str(source["timeline"].get("secondPassModel") or ""),
         "second_pass_high_steps": source["timeline"].get("secondPassHighSteps"),
     }
+
+
+def resolve_engine_force(finite: dict) -> str:
+    """Read the director's ``engineForce`` choice from the plan.
+
+    Returns one of ``"auto"`` / ``"tela"`` / ``"comfyui"``. The value is stored by
+    the planner UI inside ``timeline_data`` -> ``timeline.engineForce`` and carried
+    through ``source_plan``. Unknown/missing values degrade to ``"auto"``.
+    """
+    try:
+        source = finite.get("source_plan") or {}
+        timeline = source.get("timeline") or {}
+        value = str(timeline.get("engineForce") or "auto").strip().lower()
+    except Exception:
+        value = "auto"
+    return value if value in ("tela", "comfyui") else "auto"
+
+
+# ComfyUI-only accelerator stack. These three patches are applied in Python
+# inside this plugin (comfyui_accelerators.py) so the canvas carries no
+# external accelerator nodes at all. Tela executes the model in its own C++
+# runtime and cannot honour them, and the eligibility gate deliberately
+# rejects them; they are therefore injected only when the director explicitly
+# selects the ComfyUI engine. The runtime markers are unchanged, so the Tela
+# whitelist still recognises the TeaCache wrapper and the block-sparse
+# dit/double_block patches.
+_COMFI_ACCEL_TEA_CACHE = {
+    "rel_l1_thresh": 0.08,
+    "start_step": 2,
+    "end_step": -2,
+}
+_COMFI_ACCEL_SAGE = {
+    "sage_attention": "auto",
+    "allow_compile": False,
+}
+_COMFI_ACCEL_BLOCK_SPARSE = {
+    "keep_percent": 30,
+    "start_percent": 0,
+    "end_percent": 1,
+    "dense_blocks": "",
+    "min_tokens": 12288,
+    "extra_tokens": 256,
+    "sink_conditioning": "exact_kv_and_rows",
+    "verbose": False,
+}
+
+
+def accelerators_enabled_for_engine(engine_force: str) -> bool:
+    """Accelerator nodes run only when the user explicitly picks ComfyUI.
+
+    ``auto`` keeps the model clean so Tela remains eligible; if auto later
+    falls back at runtime, sampling still works, just without these Python
+    accelerators. Explicit ``tela`` obviously skips them too.
+    """
+    return str(engine_force).strip().lower() == "comfyui"
+
+
+# ---------------------------------------------------------------------------
+# Built-in sampler / scheduler controls (AIMixer-style orchestration).
+#
+# The director's sampler node used to require an external KSamplerSelect and
+# BasicScheduler.  Those two widgets are now built into the node itself so the
+# whole sampling stack lives inside the director: the user keeps a sampler
+# name, a scheduler, a step count, a denoise level and a seed, and the node
+# constructs the KSAMPLER / sigmas objects itself.  An externally connected
+# ``sampler`` / ``sigmas`` link still wins, so old workflows keep working.
+# ---------------------------------------------------------------------------
+
+def _comfy_sampler_names() -> tuple[str, ...]:
+    import comfy.samplers
+
+    return tuple(getattr(comfy.samplers, "SAMPLER_NAMES", ("euler",)))
+
+
+def _comfy_scheduler_names() -> tuple[str, ...]:
+    import comfy.samplers
+
+    return tuple(getattr(comfy.samplers, "SCHEDULER_NAMES", ("simple",)))
+
+
+# ---------------------------------------------------------------------------
+# Built-in model loader controls (absorbs the old UNETLoader / CLIPLoader /
+# VAELoader subgraph so the canvas never shows loader nodes).  The dropdown
+# options are read from folder_paths at schema-build time, exactly like the
+# core loaders do; an externally connected model/clip/vae still wins, so old
+# workflows keep working.
+# ---------------------------------------------------------------------------
+
+def _builtin_unet_names() -> list[str]:
+    return list(folder_paths.get_filename_list("diffusion_models"))
+
+
+def _builtin_clip_names() -> list[str]:
+    return list(folder_paths.get_filename_list("text_encoders"))
+
+
+def _builtin_vae_names() -> list[str]:
+    # Mirror nodes.VAELoader.vae_list: real VAE files plus video/approx encoders
+    # that ship as separate encoder/decoder pairs, and the pixel_space escape.
+    from nodes import VAELoader
+
+    return list(VAELoader.vae_list(VAELoader))
+
+
+# ---------------------------------------------------------------------------
+# Lazy re-export helpers (avoid a hard import cycle at module load time).
+#
+# ``minimax_h3_timeline_director`` is imported by this module, so the director
+# backend cannot import these helpers at its own module level.  The one-stop
+# director node calls these thin wrappers instead; the real work happens in
+# this module which is always loaded by then.
+# ---------------------------------------------------------------------------
+
+def fs_sampler_names():
+    return _comfy_sampler_names()
+
+
+def fs_scheduler_names():
+    return _comfy_scheduler_names()
+
+
+def fs_unet_names():
+    return _builtin_unet_names()
+
+
+def fs_clip_names():
+    return _builtin_clip_names()
+
+
+def fs_vae_names():
+    return _builtin_vae_names()
+
+
+def fs_default_unet():
+    return _default_unet_name()
+
+
+def fs_default_clip():
+    return _default_clip_name()
+
+
+def fs_default_video_vae():
+    return _default_video_vae_name()
+
+
+def fs_default_audio_vae():
+    return _default_audio_vae_name()
+
+
+def fs_require_finite_plan(value):
+    """Convert a TimelinePlan dict into a validated finite segment plan."""
+    return _require_finite_plan(value)
+
+
+def _default_unet_name() -> str:
+    names = _builtin_unet_names()
+    for name in names:
+        if "minimax" in name.lower() and "h3" in name.lower():
+            return name
+    return names[0] if names else ""
+
+
+def _default_clip_name() -> str:
+    names = _builtin_clip_names()
+    for name in names:
+        if "minimax" in name.lower() or "h3" in name.lower():
+            return name
+    return names[0] if names else ""
+
+
+def _default_video_vae_name() -> str:
+    names = _builtin_vae_names()
+    for name in names:
+        if "video" in name.lower() and "h3" in name.lower():
+            return name
+    for name in names:
+        if "vae" in name.lower():
+            return name
+    return names[0] if names else ""
+
+
+def _default_audio_vae_name() -> str:
+    names = _builtin_vae_names()
+    for name in names:
+        if "audio" in name.lower():
+            return name
+    return names[-1] if names else ""
+
+
+def load_builtin_unet(unet_name: str, weight_dtype: str = "default"):
+    """Load a diffusion model from its dropdown name (UNETLoader equivalent)."""
+    import comfy.sd
+
+    if not str(unet_name or "").strip():
+        raise ValueError(
+            "内建模型加载器：「模型文件」下拉为空。请确认 models/diffusion_models "
+            "目录里有 H3 扩散模型（或外部连接 MODEL 输入）。"
+        )
+    model_options: dict = {}
+    if weight_dtype == "fp8_e4m3fn":
+        model_options["dtype"] = torch.float8_e4m3fn
+    elif weight_dtype == "fp8_e4m3fn_fast":
+        model_options["dtype"] = torch.float8_e4m3fn
+        model_options["fp8_optimizations"] = True
+    elif weight_dtype == "fp8_e5m2":
+        model_options["dtype"] = torch.float8_e5m2
+    unet_path = folder_paths.get_full_path_or_raise("diffusion_models", unet_name)
+    return comfy.sd.load_diffusion_model(unet_path, model_options=model_options)
+
+
+def load_builtin_clip(clip_name: str, clip_type: str = "minimax", device: str = "default"):
+    """Load a text encoder from its dropdown name (CLIPLoader equivalent)."""
+    import comfy.sd
+
+    if not str(clip_name or "").strip():
+        raise ValueError(
+            "内建文本编码器加载：「文本编码器」下拉为空。请确认 models/text_encoders "
+            "目录里有 H3 文本编码器（或外部连接 CLIP 输入）。"
+        )
+    model_options: dict = {}
+    if device == "cpu":
+        model_options["load_device"] = model_options["offload_device"] = torch.device("cpu")
+    clip_path = folder_paths.get_full_path_or_raise("text_encoders", clip_name)
+    resolved_type = getattr(comfy.sd.CLIPType, str(clip_type).upper(), comfy.sd.CLIPType.MINIMAX)
+    return comfy.sd.load_clip(
+        ckpt_paths=[clip_path],
+        embedding_directory=folder_paths.get_folder_paths("embeddings"),
+        clip_type=resolved_type,
+        model_options=model_options,
+    )
+
+
+def load_builtin_vae(vae_name: str):
+    """Load a VAE from its dropdown name (VAELoader equivalent)."""
+    import comfy.sd
+
+    if not str(vae_name or "").strip():
+        raise ValueError(
+            "内建 VAE 加载：「VAE」下拉为空。请确认 models/vae 目录里有 VAE 文件"
+            "（或外部连接 VAE 输入）。"
+        )
+    if vae_name == "pixel_space":
+        sd = {"pixel_space_vae": torch.tensor(1.0)}
+        metadata = None
+    else:
+        vae_path = folder_paths.get_full_path_or_raise("vae", vae_name)
+        sd, metadata = comfy.utils.load_torch_file(vae_path, return_metadata=True)
+    vae = comfy.sd.VAE(sd=sd, metadata=metadata)
+    vae.throw_exception_if_invalid()
+    return vae
+
+
+def build_builtin_sampler(sampler_name: str):
+    """Construct the KSAMPLER object from a sampler name (KSamplerSelect equivalent)."""
+    import comfy.samplers
+
+    name = str(sampler_name or "euler").strip() or "euler"
+    return comfy.samplers.sampler_object(name)
+
+
+def build_builtin_sigmas(model, scheduler: str, steps: int, denoise: float = 1.0):
+    """Construct the sigma schedule from scheduler/steps/denoise (BasicScheduler equivalent).
+
+    Mirrors ``comfy_extras.nodes_custom_sampler.BasicScheduler.execute`` exactly so
+    the built-in schedule is identical to wiring a standalone BasicScheduler: a
+    partial denoise computes a longer schedule (steps/denoise) and then keeps the
+    last ``steps + 1`` values.
+    """
+    import comfy.samplers
+
+    steps = int(steps)
+    denoise = float(denoise) if denoise is not None else 1.0
+    total_steps = steps
+    if denoise < 1.0:
+        if denoise <= 0.0:
+            return torch.FloatTensor([])
+        total_steps = int(steps / denoise)
+    model_sampling = model.get_model_object("model_sampling")
+    sigmas = comfy.samplers.calculate_sigmas(model_sampling, str(scheduler), total_steps).cpu()
+    sigmas = sigmas[-(steps + 1):]
+    return sigmas
+
+
+def _model_has_python_accelerators(model) -> bool:
+    """Avoid double-patching when an older workflow still feeds an upstream stack."""
+    options = getattr(model, "model_options", None) or {}
+    if options.get("model_function_wrapper") is not None:
+        return True
+    transformer_options = options.get("transformer_options") or {}
+    return bool(transformer_options.get("patches_replace") or transformer_options.get("patches"))
+
+
+def wrap_model_with_comfy_accelerators(graph, model, engine_force: str, steps: int, id_prefix: str = "accel"):
+    """Apply TeaCache -> SageAttention -> BlockSparseAttention for ComfyUI runs.
+
+    The three patches are applied in Python inside this plugin (no external
+    accelerator nodes are created on the graph any more). ``graph`` and
+    ``id_prefix`` are kept for call-site compatibility but are unused now.
+
+    Returns the (possibly patched) model to feed into sampling. The injection
+    happens once per expanded graph, not once per segment, so the TeaCache
+    state matches the previous upstream subgraph behaviour.
+    """
+    if not accelerators_enabled_for_engine(engine_force):
+        return model
+    if _model_has_python_accelerators(model):
+        logging.warning("[xiaoneng_director] ComfyUI accelerators already present on the model; skip internal injection")
+        return model
+    if not hasattr(model, "clone"):
+        # Structural stub (smoke tests pass model=object()): nothing to patch.
+        logging.warning("[xiaoneng_director] ComfyUI accelerators skipped: the model object exposes no clone()")
+        return model
+    from . import comfyui_accelerators as accel
+    apply_teacache = accel.apply_teacache
+    apply_sage_attention = accel.apply_sage_attention
+    apply_block_sparse = accel.apply_block_sparse
+
+    current = model
+    tea = dict(_COMFI_ACCEL_TEA_CACHE)
+    tea["total_steps"] = int(steps)
+    current = apply_teacache(current, **tea)
+    current = apply_sage_attention(current, **_COMFI_ACCEL_SAGE)
+    current = apply_block_sparse(current, **_COMFI_ACCEL_BLOCK_SPARSE)
+    logging.warning(
+        "[xiaoneng_director] ComfyUI accelerators injected in Python (engineForce=comfyui); "
+        "Tela runs keep the model unpatched"
+    )
+    return current
 
 
 def _require_finite_plan(value):
@@ -2332,6 +2702,28 @@ class MiniMaxH3FiniteLoopOutput(io.ComfyNode):
         return io.NodeOutput(last_latent, images, audio, status)
 
 
+def _tela_accel_from_inputs(
+    enabled=True, spark=True, spark_topk=0.2, step_cache="tea",
+    step_cache_thresh=0.22, reuse=True, ref_cache="auto", cuda_graph=True,
+):
+    """Build a :class:`TelaAccelConfig` from node inputs (best effort)."""
+    try:
+        from .tela_handoff import TelaAccelConfig
+
+        return TelaAccelConfig(
+            enabled=bool(enabled),
+            spark=bool(spark),
+            spark_topk=float(spark_topk),
+            step_cache=str(step_cache),
+            step_cache_thresh=float(step_cache_thresh),
+            reuse=bool(reuse),
+            ref_cache=str(ref_cache),
+            cuda_graph=bool(cuda_graph),
+        )
+    except Exception:
+        return None
+
+
 class MiniMaxH3InternalSampler(io.ComfyNode):
     """Internal one-stage H3 sampler that accelerates via Tela with native fallback."""
 
@@ -2349,12 +2741,53 @@ class MiniMaxH3InternalSampler(io.ComfyNode):
                 io.Sampler.Input("sampler"),
                 io.Sigmas.Input("sigmas"),
                 io.Int.Input("seed", default=0, min=0, max=0xFFFFFFFFFFFFFFFF),
+                io.Int.Input("stage_segment", default=0, min=0, max=4095,
+                             tooltip="Internal: segment number for generation-stage text progress (0 disables)."),
+                io.Int.Input("stage_total", default=0, min=0, max=4095,
+                             tooltip="Internal: total segment count for generation-stage text progress."),
+                io.Int.Input("live_preview_segment", default=0, min=0, max=4095,
+                             tooltip="Internal: segment number for the live low-res preview (0 disables)."),
+                io.Int.Input("live_preview_total", default=0, min=0, max=4095,
+                             tooltip="Internal: total segment count for the live preview."),
+                io.Int.Input("live_preview_every", default=2, min=1, max=1000,
+                             tooltip="Internal: push one preview every N sampling steps."),
+                io.Boolean.Input("tela_accel_enabled", default=True,
+                             tooltip="Internal: enable Tela's native acceleration (Spark / step-cache / reuse / ref-cache / cuda-graph). No extra LoRA, sampler untouched."),
+                io.Boolean.Input("tela_spark", default=True,
+                             tooltip="Internal: Spark-H3 block-sparse attention."),
+                io.Float.Input("tela_spark_topk", default=0.2, min=0.01, max=1.0,
+                             tooltip="Internal: Spark keep ratio."),
+                io.Combo.Input("tela_step_cache", options=["off", "tea", "taylor", "reuse", "reuse+tea", "reuse+taylor"], default="tea",
+                             tooltip="Internal: cross-step x0 cache mode."),
+                io.Float.Input("tela_step_cache_thresh", default=0.22, min=0.01, max=1.0,
+                             tooltip="Internal: cross-step cache skip threshold."),
+                io.Boolean.Input("tela_reuse", default=True,
+                             tooltip="Internal: block-level KV reuse across steps."),
+                io.Combo.Input("tela_ref_cache", options=["off", "auto", "dna"], default="auto",
+                             tooltip="Internal: reference source-KV cache mode."),
+                io.Boolean.Input("tela_cuda_graph", default=True,
+                             tooltip="Internal: static-shape CUDA Graph capture/replay."),
             ],
             outputs=[io.Latent.Output(display_name="Sampled Latent")],
         )
 
     @classmethod
-    def execute(cls, model, positive, latent_image, sampler, sigmas, seed):
+    def execute(cls, model, positive, latent_image, sampler, sigmas, seed,
+                stage_segment=0, stage_total=0,
+                live_preview_segment=0, live_preview_total=0, live_preview_every=2,
+                tela_accel_enabled=True, tela_spark=True, tela_spark_topk=0.2,
+                tela_step_cache="tea", tela_step_cache_thresh=0.22, tela_reuse=True,
+                tela_ref_cache="auto", tela_cuda_graph=True):
+        # 引擎指示灯：本节点只在 Tela 单阶段路径被构图选中，实际执行若底层
+        # 抛错仍会回退 ComfyUI，所以引擎名必须在真正拿到结果后再广播。
+        stage_info = (int(stage_segment), max(0, int(stage_total))) if int(stage_segment) > 0 else None
+        try:
+            from . import live_preview as _lp
+            if stage_info is not None:
+                _lp.push_stage(segment=stage_info[0], segment_total=stage_info[1],
+                               stage=_lp.STAGE_MODEL_LOAD, engine="tela")
+        except Exception:
+            pass
         result = sample_single_stage_tela(
             model=model,
             positive=positive,
@@ -2363,9 +2796,34 @@ class MiniMaxH3InternalSampler(io.ComfyNode):
             sigmas=sigmas,
             seed=int(seed),
             cfg=1.0,
+            progress_segment=int(live_preview_segment),
+            progress_segment_total=int(live_preview_total),
+            preview_every=max(1, int(live_preview_every)),
+            accel=_tela_accel_from_inputs(
+                tela_accel_enabled, tela_spark, tela_spark_topk, tela_step_cache,
+                tela_step_cache_thresh, tela_reuse, tela_ref_cache, tela_cuda_graph,
+            ),
         )
         if result is not None:
+            try:
+                from . import live_preview as _lp
+                if stage_info is not None:
+                    _lp.push_stage(segment=stage_info[0], segment_total=stage_info[1],
+                                   stage=_lp.STAGE_LOW_SAMPLE, step=max(0, int(sigmas.shape[-1]) - 1),
+                                   step_total=max(0, int(sigmas.shape[-1]) - 1), engine="tela")
+                else:
+                    _lp.push_engine(engine="tela")
+            except Exception:
+                pass
             return io.NodeOutput(result)
+
+        # Tela 在运行时失败并回退到 ComfyUI 原生采样，纠正指示灯。
+        try:
+            from . import live_preview as _lp
+            _lp.push_engine(engine="comfyui", segment=stage_info[0] if stage_info else 0,
+                            segment_total=stage_info[1] if stage_info else 0)
+        except Exception:
+            pass
 
         import comfy.model_management
         import comfy.sample
@@ -2417,18 +2875,60 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
             display_name="MiniMax H3 Finite Segment Sampler",
             category="MiniMax H3/Long Video",
             description=(
-                "Expand a finite plan into a standard acyclic sampling graph. Sampler and scheduler remain "
-                "external; no Loop, Loop Variable, or Close Loop nodes are required."
+                "Expand a finite plan into a standard acyclic sampling graph. The sampler, scheduler, "
+                "steps, denoise and seed are built into this node; the model / clip / VAE loaders are "
+                "built in too (dropdowns), so no loader nodes are required. An external sampler/sigmas "
+                "link or an external model/clip/vae link still wins for old workflows."
             ),
             enable_expand=True,
             inputs=[
-                io.Model.Input("model"),
-                io.Clip.Input("clip"),
-                io.Vae.Input("vae"),
-                io.Vae.Input("audio_vae"),
+                io.Model.Input("model", optional=True,
+                               tooltip="可选：外部 MODEL。连接后优先于下面的「模型文件」控件（兼容旧工作流）。"),
+                io.Clip.Input("clip", optional=True,
+                              tooltip="可选：外部 CLIP。连接后优先于下面的「文本编码器」控件（兼容旧工作流）。"),
+                io.Vae.Input("vae", optional=True,
+                             tooltip="可选：外部视频 VAE。连接后优先于下面的「视频 VAE」控件（兼容旧工作流）。"),
+                io.Vae.Input("audio_vae", optional=True,
+                             tooltip="可选：外部音频 VAE。连接后优先于下面的「音频 VAE」控件（兼容旧工作流）。"),
                 FiniteSegmentPlan.Input("finite_plan", display_name="Finite Segment Plan"),
-                io.Sampler.Input("sampler"),
-                io.Sigmas.Input("sigmas"),
+                io.Combo.Input(
+                    "unet_name", display_name="模型文件",
+                    options=_builtin_unet_names(), default=_default_unet_name(),
+                    tooltip="扩散模型文件（等价于 UNETLoader）。外部 model 连线优先。",
+                ),
+                io.Combo.Input(
+                    "clip_name", display_name="文本编码器",
+                    options=_builtin_clip_names(), default=_default_clip_name(),
+                    tooltip="文本编码器文件（等价于 CLIPLoader，H3 用 minimax 类型）。外部 clip 连线优先。",
+                ),
+                io.Combo.Input(
+                    "video_vae_name", display_name="视频 VAE",
+                    options=_builtin_vae_names(), default=_default_video_vae_name(),
+                    tooltip="视频 VAE 文件（等价于 VAELoader）。外部 vae 连线优先。",
+                ),
+                io.Combo.Input(
+                    "audio_vae_name", display_name="音频 VAE",
+                    options=_builtin_vae_names(), default=_default_audio_vae_name(),
+                    tooltip="音频 VAE 文件（等价于 VAELoader）。外部 audio_vae 连线优先。",
+                ),
+                io.Combo.Input(
+                    "sampler_name", display_name="采样器",
+                    options=list(_comfy_sampler_names()), default="euler",
+                    tooltip="采样算法（等价于 KSamplerSelect）。euler 是 H3 的默认采样器。",
+                ),
+                io.Combo.Input(
+                    "scheduler", display_name="调度器",
+                    options=list(_comfy_scheduler_names()), default="simple",
+                    tooltip="噪声调度曲线（等价于 BasicScheduler）。simple 是 H3 的默认调度器。",
+                ),
+                io.Int.Input("steps", display_name="采样步数", default=8, min=1, max=10000,
+                             tooltip="总采样步数（等价于 BasicScheduler 的 steps）。"),
+                io.Float.Input("denoise", display_name="去噪强度", default=1.0, min=0.0, max=1.0, step=0.01,
+                               tooltip="去噪比例 1.0=全量去噪；<1.0 为 img2img 式部分去噪（等价于 BasicScheduler 的 denoise）。"),
+                io.Sampler.Input("sampler", optional=True,
+                                 tooltip="可选：外部 KSamplerSelect 对象。连接后优先于上面的「采样器」控件（兼容旧工作流）。"),
+                io.Sigmas.Input("sigmas", optional=True,
+                                tooltip="可选：外部 sigmas 调度。连接后优先于上面的「调度器/步数/去噪」控件（兼容旧工作流）。"),
                 io.Int.Input("seed", default=0, min=0, max=0xFFFFFFFFFFFFFFFF, control_after_generate=True),
                 io.Boolean.Input("continue_audio_latent", display_name="Continue Audio Latent", default=True),
                 io.Combo.Input("ref_image_size", options=["match", "max"], default="match"),
@@ -2454,11 +2954,32 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
 
     @classmethod
     def execute(
-        cls, model, clip, vae, audio_vae, finite_plan, sampler, sigmas, seed,
-        continue_audio_latent, ref_image_size="match",
+        cls, model=None, clip=None, vae=None, audio_vae=None, finite_plan=None,
+        unet_name="", clip_name="", video_vae_name="", audio_vae_name="",
+        sampler_name="euler", scheduler="simple", steps=8, denoise=1.0,
+        sampler=None, sigmas=None, seed=0,
+        continue_audio_latent=True, ref_image_size="match",
         live_preview=True, live_preview_every=2, segment_cleanup="auto",
     ):
         finite = _require_finite_plan(finite_plan)
+        # Resolve the model stack. An externally connected model/clip/vae link
+        # wins (old workflows); otherwise load from the built-in dropdowns so
+        # the loaders live inside the director node.
+        if model is None:
+            model = load_builtin_unet(unet_name)
+        if clip is None:
+            clip = load_builtin_clip(clip_name)
+        if vae is None:
+            vae = load_builtin_vae(video_vae_name)
+        if audio_vae is None:
+            audio_vae = load_builtin_vae(audio_vae_name)
+        # Resolve the sampling stack. An externally connected sampler/sigmas link
+        # wins (old workflows); otherwise build them from the built-in controls so
+        # the whole sampling stack lives inside the director node.
+        if sampler is None:
+            sampler = build_builtin_sampler(sampler_name)
+        if sigmas is None:
+            sigmas = build_builtin_sigmas(model, scheduler, steps, denoise)
         # Reset per-run fallback state so shape assignment / caches don't leak
         # across sampling runs.
         _reset_segment_cache_indexes()
@@ -2483,12 +3004,21 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                 "Drift-Control AV requires a sigma schedule with at least one sampling step"
             )
         second_pass = bool(finite.get("second_pass"))
+        engine_force = resolve_engine_force(finite)
+        # ComfyUI-only model acceleration stack. Tela/auto runs keep the raw
+        # model so the Tela eligibility gate stays clean.
+        sampling_model = wrap_model_with_comfy_accelerators(
+            graph, model, engine_force, steps, id_prefix="accel",
+        )
         selflift_settings = (
-            _selflift_settings(
-                steps,
-                finite.get("second_pass_model", ""),
-                finite.get("second_pass_high_steps"),
-            )
+            {
+                **_selflift_settings(
+                    steps,
+                    finite.get("second_pass_model", ""),
+                    finite.get("second_pass_high_steps"),
+                ),
+                **_engine_force_settings(finite),
+            }
             if second_pass else None
         )
         run_flags = _segment_run_flags(finite)
@@ -2579,7 +3109,7 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                     # 独立起播（AIMixer遇到透传/无缓存前段时也跳过段间引导）。
                     "iteration": compose_index, "overlap_frames": overlap,
                     "continue_audio_latent": bool(continue_audio_latent) and not fixed_audio,
-                    "model": model, "sigmas": sigmas,
+                    "model": sampling_model, "sigmas": sigmas,
                 }
                 if compose_index > 0 and previous_latent is not None and overlap > 0:
                     continuation_inputs["previous_latent"] = previous_latent
@@ -2607,11 +3137,18 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                 # 段进度上报（AIMixer同款）：串进采样链，ComfyUI 执行到此处即代表
                 # 本段即将开始生成——控制台打印进度 + WebSocket 点亮时间线 GEN N。
                 # 放在采样之前而非之后，采样耗时期间 GEN N 会持续亮起，直到下一段。
+                # engine 给出构图期的引擎预判，运行时真正的引擎由采样节点再广播纠正。
+                progress_engine = (
+                    "comfyui" if engine_force == "comfyui"
+                    else ("tela" if (second_pass or can_use_tela_single_stage(model, sampler, sigmas))
+                          else "comfyui")
+                )
                 progress = graph.node(
                     "MiniMaxH3SegmentProgress", id=f"progress_{number}",
                     latent=sampling_latent,
                     segment=number, segment_total=int(finite["segment_count"]),
                     phase="sample", segment_label=segment_label,
+                    engine=progress_engine,
                 )
                 sampling_latent = progress.out(0)
                 if second_pass:
@@ -2630,12 +3167,16 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                         live_preview_every=max(1, int(live_preview_every)),
                         stage_segment=number, stage_total=int(finite["segment_count"]),
                     )
-                elif can_use_tela_single_stage(model, sampler, sigmas):
+                elif engine_force != "comfyui" and can_use_tela_single_stage(model, sampler, sigmas):
                     sampled = graph.node(
                         "MiniMaxH3InternalSampler", id=f"sample_{number}",
                         model=continuation.out(3), positive=continuation.out(0),
                         latent_image=sampling_latent, sampler=sampler, sigmas=sigmas,
-                        seed=int(seed),
+                        seed=int(seed), stage_segment=number,
+                        stage_total=int(finite["segment_count"]),
+                        live_preview_segment=(number if bool(live_preview) else 0),
+                        live_preview_total=int(finite["segment_count"]),
+                        live_preview_every=max(1, int(live_preview_every)),
                     )
                 else:
                     noise = graph.node("RandomNoise", id=f"noise_{number}", noise_seed=int(seed))
