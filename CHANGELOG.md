@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This project is released under GPL-3.0.
 
+## [0.17.1] - 2026-12-22
+
+### Removed
+
+- **删除 Agent API 接口**：设置面板移除 Agent API 区块（接口地址、API 密钥、测试调用按钮），同步移除后端同源代理 `agent_api.py`（`POST /xiaoneng-director/agent/call`、`GET /xiaoneng-director/agent/status`）及 `__init__.py` 中的注册。设置面板现仅保留 6 个分组：模型加载路径、种子、生成控制、低清预览、段间清理显存、视频保存路径。
+
 ## [0.17.0] - 2026-12-22
 
 ### Added

@@ -209,10 +209,6 @@ function workbenchCss() {
     .xnd-set-check { justify-content:flex-end; }
     .xnd-set-check input { width:16px; height:16px; accent-color:#4fe0d8; }
     .xnd-set-check > span { flex:0 1 auto; text-align:left; }
-    .xnd-set-actions { display:flex; align-items:center; gap:10px; margin-top:8px; }
-    .xnd-agent-result { font-size:11px; color:#8e9bb3; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:360px; }
-    .xnd-agent-result.ok { color:#5fd6a4; }
-    .xnd-agent-result.err { color:#f08a94; }
     .xnd-settings-foot { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 16px;
       border-top:1px solid #242c3d; background:#141926; border-radius:0 0 14px 14px; }
     .xnd-settings-hint { font-size:11px; color:#7f8aa0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -289,11 +285,10 @@ function bindStatus(shell) {
 // ── 设置面板（替代「打开 ComfyUI」）─────────────────────────────────────
 // 顶栏「设置」按钮打开一个模态框，集中管理导演台节点的全部生成参数：
 // 模型加载路径、种子、生成控制、低清预览、预览间隔、段间清理显存、视频保存
-// 路径，外加 Agent API 接口。所有修改直接写回节点控件（widget.value +
-// widget.callback），因此会随工作流一起序列化保存。
+// 路径。所有修改直接写回节点控件（widget.value + widget.callback），因此
+// 会随工作流一起序列化保存。
 
 const SETTINGS_MODAL_ID = "xnd-settings-modal";
-const AGENT_STORE_KEY = "xnd.agentApi";
 
 // 每个字段对应导演台节点上的一个控件（widget.name）。kind 决定读取/写回方式：
 //   combo/controlmode → 下拉；number → 数字输入；bool → 开关；text → 文本。
@@ -400,19 +395,6 @@ function fillSelect(select, choices, selected) {
   }
 }
 
-function agentApiHtml() {
-  return `
-    <section class="xnd-set-group">
-      <h4>Agent API</h4>
-      <label class="xnd-set-field"><span>接口地址</span><input type="text" data-agent="baseUrl" placeholder="https://api.example.com/v1/chat"></label>
-      <label class="xnd-set-field"><span>API 密钥</span><input type="password" data-agent="apiKey" placeholder="选填"></label>
-      <div class="xnd-set-actions">
-        <button class="xnd-btn" type="button" data-action="agent-test">${t("测试调用", "Test")}</button>
-        <span class="xnd-agent-result" data-role="agent-result"></span>
-      </div>
-    </section>`;
-}
-
 function renderSettingsField(field) {
   const { name, kind, label } = field;
   if (kind === "combo" || kind === "controlmode") {
@@ -451,7 +433,7 @@ function buildSettingsModal() {
         <b>${t("设置", "Settings")}</b>
         <button class="xnd-settings-close" type="button" data-action="settings-close" title="${t("关闭", "Close")}">×</button>
       </div>
-      <div class="xnd-settings-body">${sectionsHtml}${agentApiHtml()}</div>
+      <div class="xnd-settings-body">${sectionsHtml}</div>
       <div class="xnd-settings-foot">
         <span class="xnd-settings-hint" data-role="settings-hint">${t("修改即时写入导演台节点，并随工作流保存。", "Changes apply to the director node and are saved with the workflow.")}</span>
         <button class="xnd-btn" type="button" data-action="settings-close">${t("完成", "Done")}</button>
@@ -460,18 +442,9 @@ function buildSettingsModal() {
   document.body.appendChild(modal);
   modal.addEventListener("click", (event) => {
     if (event.target.closest("[data-action='settings-close']")) { closeSettings(); return; }
-    if (event.target.closest("[data-action='agent-test']")) { testAgentApi(); }
   });
   modal.querySelectorAll("[data-set]").forEach((input) => {
     input.addEventListener("change", () => applySettingsField(input));
-  });
-  modal.querySelectorAll("[data-agent]").forEach((input) => {
-    input.addEventListener("change", () => {
-      saveAgentApi({
-        baseUrl: modal.querySelector('[data-agent="baseUrl"]').value.trim(),
-        apiKey: modal.querySelector('[data-agent="apiKey"]').value.trim(),
-      });
-    });
   });
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && modal && !modal.hidden) closeSettings();
@@ -505,7 +478,6 @@ function refreshSettings() {
       else input.value = String(widget.value ?? "");
     }
   }
-  refreshAgentApi();
 }
 
 /** 把单个控件的值写回节点（与面板 _setWidgetValue 相同的写入路径）。 */
@@ -551,60 +523,6 @@ function applyPersistedControlMode(node) {
       widget.callback?.(mode);
     }
   } catch (_) { /* ignore */ }
-}
-
-// ── Agent API（接口地址 + 密钥，保存在浏览器本地）──────────────────────
-function loadAgentApi() {
-  try { return JSON.parse(localStorage.getItem(AGENT_STORE_KEY) || "{}") || {}; } catch (_) { return {}; }
-}
-function saveAgentApi(data) {
-  try { localStorage.setItem(AGENT_STORE_KEY, JSON.stringify(data || {})); } catch (_) { /* ignore */ }
-}
-function refreshAgentApi() {
-  const modal = document.getElementById(SETTINGS_MODAL_ID);
-  if (!modal) return;
-  const saved = loadAgentApi();
-  const base = modal.querySelector('[data-agent="baseUrl"]');
-  const key = modal.querySelector('[data-agent="apiKey"]');
-  if (base) base.value = saved.baseUrl || "";
-  if (key) key.value = saved.apiKey || "";
-}
-async function testAgentApi() {
-  const modal = document.getElementById(SETTINGS_MODAL_ID);
-  if (!modal) return;
-  const base = modal.querySelector('[data-agent="baseUrl"]');
-  const key = modal.querySelector('[data-agent="apiKey"]');
-  const result = modal.querySelector('[data-role="agent-result"]');
-  const baseUrl = (base?.value || "").trim();
-  const apiKey = (key?.value || "").trim();
-  saveAgentApi({ baseUrl, apiKey });
-  if (!result) return;
-  if (!baseUrl) {
-    result.textContent = t("请填写接口地址", "Enter an endpoint URL");
-    result.className = "xnd-agent-result err";
-    return;
-  }
-  result.textContent = t("测试中…", "Testing…");
-  result.className = "xnd-agent-result";
-  try {
-    const headers = {};
-    if (apiKey) headers["Authorization"] = `Bearer ${apiKey}`;
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
-    const response = await fetch(baseUrl, { headers, signal: controller.signal });
-    clearTimeout(timer);
-    const text = (await response.text()).slice(0, 100);
-    if (response.ok) {
-      result.textContent = t(`连接成功 · HTTP ${response.status}`, `Connected · HTTP ${response.status}`);
-      result.className = "xnd-agent-result ok";
-    } else {
-      result.textContent = `HTTP ${response.status}${text ? " · " + text : ""}`;
-      result.className = "xnd-agent-result err";
-    }
-  } catch (error) {
-    result.textContent = t("连接失败 · ", "Failed · ") + (error?.message || String(error));
-    result.className = "xnd-agent-result err";
-  }
 }
 
 function openSettings() {

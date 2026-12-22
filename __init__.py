@@ -47,7 +47,6 @@ from .segment_video_sampler import (
 from . import timeline_pack  # noqa: F401
 from . import segment_cache_api  # noqa: F401
 from . import standalone_app  # noqa: F401  独立软件模式页面 /xiaoneng-director
-from . import agent_api  # noqa: F401  Agent API 同源代理 /xiaoneng-director/agent/*
 
 NODE_CLASS_MAPPINGS = {
     "MiniMaxH3TimelineDirector": MiniMaxH3TimelineDirector,
