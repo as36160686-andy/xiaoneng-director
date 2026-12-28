@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This project is released under GPL-3.0.
 
+## [0.44.20] - 2026-12-28
+
+### Added
+
+- **三份 README 顶部新增「快速上手」节**：新用户清单——三个前提（ComfyUI 本体 / H3 模型权重及下载来源与目标目录 / NVIDIA 显卡）、三步开始、一键启动器说明、可选增强项表（taeh3 / latent upscaler / Tela / xiaoneng-duanju 技能），看着说明即可上手。
+
+### Fixed
+
+- **启动器 bat/vbs 不再硬编码本机 Python 路径**：改为从启动器目录向上最多 8 层寻找 `.venv\Scripts\pythonw.exe`，其次 `python_embeded\python(w).exe`，最后回退 PATH 上的 `pythonw.exe`——在其他机器上双击即可用（此前无该 D:\ 路径且 PATH 无 Python 的机器会静默失败）。
+
 ## [0.44.19] - 2026-12-28
 
 ### Added

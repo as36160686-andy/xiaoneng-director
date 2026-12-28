@@ -10,6 +10,32 @@ A ComfyUI custom node pack that concentrates reference videos, paired source aud
 
 ---
 
+## Quick Start
+
+**Prerequisites — three things, none bundled with this repo:**
+
+1. A recent ComfyUI with native MiniMax H3 nodes (Python 3.10+) — [ComfyUI download page](https://www.comfy.org/download)
+2. Model weights: H3 Ref2VA base model + Qwen3-VL text encoder + video VAE + audio VAE — follow the [official ComfyUI H3 tutorial](https://docs.comfy.org/tutorials/video/minimax/minimax-h3); place them under `models/diffusion_models/`, `models/text_encoders/`, and `models/vae/` respectively
+3. An NVIDIA GPU — add `--lowvram` to the ComfyUI launch command if VRAM is tight
+
+**Get started in three steps:**
+
+1. Clone into custom_nodes and restart ComfyUI:
+
+   ```bash
+   cd ComfyUI/custom_nodes
+   git clone https://github.com/as36160686-andy/xiaoneng-director.git
+   ```
+
+2. Drag the bundled workflow `example_workflows/0.MiniMax H3导演台.json` into ComfyUI (or search for `MiniMax H3` and build one yourself).
+3. Drag reference images / videos / audio onto the timeline → set the GEN range → run. See [Basic Usage](#basic-usage) below.
+
+**One-click launch (optional)**: double-click `launcher/启动小能导演台.vbs`. Inside the ComfyUI tree it auto-detects `.venv` / `python_embeded` with zero config; elsewhere copy `config.example.json` → `config.json` and fill in `comfy_root` / `python_exe` (see [launcher/README.md](launcher/README.md)).
+
+**Optional enhancements (all degrade gracefully when missing):** `taeh3.safetensors` → `models/vae_approx/` (hi-res live preview); H3 latent upscaler → `models/latent_upscale_models/` (two-stage second pass); Tela runtime → acceleration; copy `skills/xiaoneng-duanju/` to `~/.dsh/skills/` for DSH agent-driven generation.
+
+---
+
 ## Recent Changes (v0.9.4 → v0.10.0, 2026-12-21)
 
 - **Refresh Page** (formerly New Project): the `⟳ Refresh Page` button clears the current video page's timeline, assets, prompts and segment cache (saved global projects are not affected; confirmation guard included).

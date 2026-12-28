@@ -4,6 +4,41 @@
 
 - 当前版本：**0.10.4（V9.0）**，发布日期 2026-12-21，完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 
+## 快速上手（新用户指南）
+
+**三个前提（本仓库不包含，需自备）：**
+
+| # | 需要什么 | 从哪来 | 放到哪 |
+|---|----------|--------|--------|
+| 1 | 含原生 MiniMax H3 节点的新版 ComfyUI（Python 3.10+） | [ComfyUI 官方下载页](https://www.comfy.org/download) | 机器上任意位置 |
+| 2 | H3 Ref2VA 底模 + Qwen3-VL 文本编码器 + 视频 VAE + 音频 VAE | 按 [ComfyUI 官方 H3 教程](https://docs.comfy.org/tutorials/video/minimax/minimax-h3) 下载 | 分别放入 `models/diffusion_models/`、`models/text_encoders/`、`models/vae/` |
+| 3 | NVIDIA 显卡 | — | 显存紧张时给 ComfyUI 加 `--lowvram` 启动 |
+
+**三步开始：**
+
+1. 克隆进 custom_nodes 并重启 ComfyUI：
+
+   ```bash
+   cd ComfyUI/custom_nodes
+   git clone https://github.com/as36160686-andy/xiaoneng-director.git
+   ```
+
+2. 把随包工作流 `example_workflows/0.MiniMax H3导演台.json` 拖进 ComfyUI（或搜索 `MiniMax H3` 自建）。
+3. 拖入参考图 / 视频 / 音频 → 设定 GEN 区间 → 运行。详见下方[基本使用方法](#基本使用方法)。
+
+**一键启动（可选）**：双击 `launcher/启动小能导演台.vbs`。启动器在 ComfyUI 目录树内时自动向上寻找 `.venv` / `python_embeded`，零配置；单独放在别处时，把 `launcher/config.example.json` 复制为 `config.json` 填写 `comfy_root` 与 `python_exe`（见 [launcher/README.md](launcher/README.md)）。
+
+**可选增强（缺失均自动降级，不阻断任何功能）：**
+
+| 文件 | 放置位置 | 作用 |
+|------|----------|------|
+| `taeh3.safetensors`（约 22.7MB） | `models/vae_approx/` | 高清实时监看（缺失时降级为色块预览） |
+| H3 latent upscaler | `models/latent_upscale_models/` | 两阶段二采（高清阶段） |
+| Tela 运行时库 | `tela_runtime/director/tela.dll` | 加速（见下文 Tela 节） |
+| 复制 `skills/xiaoneng-duanju/` 到 `~/.dsh/skills/` | — | DSH Agent 一键生成（见「安装」节） |
+
+---
+
 ## 最近改动（v0.9.4 → v0.10.0，2026-12-21）
 
 - **刷新页面**（原「新建项目」）：顶部工具栏「⟳ 刷新页面」一键清空当前视频页面的时间线、素材、提示词与分段缓存（不影响已保存的全局项目，带防误触确认）。
