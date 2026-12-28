@@ -352,7 +352,13 @@ def _load_segment_from_fallback(
         if path_str is not None:
             path = Path(path_str)
             latent = _try_load_latent(path)
-            if latent is not None and _spatial_compatible(latent, target_spatial):
+            expected_frames = (
+                int(segment_lengths[index])
+                if segment_lengths is not None and index < len(segment_lengths)
+                else None
+            )
+            if (latent is not None and _spatial_compatible(latent, target_spatial)
+                    and _duration_compatible(latent, expected_frames)):
                 _backfill_index_cache(index, latent, path.name)
                 return latent
 
@@ -383,26 +389,34 @@ def _spatial_compatible(latent: dict, target_spatial: tuple[int, int] | None) ->
 
 def _segment_has_usable_cache(
     index: int, cache_key: str, target_spatial: tuple[int, int] | None,
+    expected_video_frames: int | None = None,
 ) -> bool:
-    """Whether a resolution-compatible disk cache exists for this segment.
+    """Whether a resolution- and duration-compatible disk cache exists.
 
     Checks the two deterministic locations only (per-index + content hash).
     Shape-scan fallback is intentionally excluded here: the composition-time
     decision must be conservative, so a segment with no deterministic cache is
     re-sampled rather than filled with an approximate shape match.
+
+    ``expected_video_frames`` guards against stale caches: after a timeline
+    edit changes a segment's length, an old-duration latent must NOT fill the
+    new slot — historically only the resolution was checked, so the merged
+    output came out short and the final trim failed with a frame shortfall.
     """
     # Stable per-index file
     idx_path = _segment_index_path(index)
     if idx_path.is_file():
         latent = _try_load_latent(idx_path)
-        if latent is not None and _spatial_compatible(latent, target_spatial):
+        if (latent is not None and _spatial_compatible(latent, target_spatial)
+                and _duration_compatible(latent, expected_video_frames)):
             return True
     # Content-fingerprint file
     if cache_key:
         content_path = _cache_path(cache_key)
         if content_path.is_file():
             latent = _try_load_latent(content_path)
-            if latent is not None and _spatial_compatible(latent, target_spatial):
+            if (latent is not None and _spatial_compatible(latent, target_spatial)
+                    and _duration_compatible(latent, expected_video_frames)):
                 return True
     return False
 
@@ -419,6 +433,23 @@ def _video_length_to_latent_frames(video_frames: int) -> int:
     # The step delta is 5 latent frames per 17 video frames, base 2 at n=0.
     steps = round((n - 5) / 17.0)
     return int(steps * 5 + 2)
+
+
+def _duration_compatible(latent: dict, expected_video_frames: int | None) -> bool:
+    """True when a cached latent's decoded duration matches the current plan.
+
+    The 5+17n lattice maps exactly to latent tokens via
+    ``_video_length_to_latent_frames`` (T = 5*((n-5)/17) + 2 decodes back to
+    n video frames under FRAME_PER_TOKEN=(1,4,4,4,4)), so a mismatch means the
+    cache was written for a different segment length. Unknown expectations
+    (legacy plans without segment_lengths) never reject.
+    """
+    if not expected_video_frames or int(expected_video_frames) <= 0:
+        return True
+    actual_tokens = _latent_temporal_frames(latent)
+    if actual_tokens is None:
+        return True
+    return int(actual_tokens) == _video_length_to_latent_frames(int(expected_video_frames))
 
 
 def _try_load_latent(path: Path) -> dict | None:
@@ -675,10 +706,35 @@ class MiniMaxH3SegmentIndexCacheLoad(io.ComfyNode):
             target_spatial = (int(target_height) // 16, int(target_width) // 16)
         res_note = f"{int(target_width)}x{int(target_height)}" if target_spatial else "unknown"
 
-        # 1) Preferred: stable per-index cache (seg_XXXX.pt), resolution-checked.
+        # Stale-cache guard: the current plan's video-frame length for this
+        # segment. A cache written for a different duration (timeline edited
+        # after the last run) must be rejected, or the merged output comes out
+        # short and the final trim fails with a frame-count shortfall.
+        seg_lengths = None
+        if segment_lengths_json:
+            try:
+                seg_lengths = json.loads(segment_lengths_json)
+            except Exception:
+                pass
+        expected_video_frames = (
+            int(seg_lengths[int(segment_index)])
+            if seg_lengths and int(segment_index) < len(seg_lengths)
+            else None
+        )
+
+        # 1) Preferred: stable per-index cache (seg_XXXX.pt), resolution- and
+        #    duration-checked.
         latent = _load_segment_index_cache(int(segment_index))
         if latent is not None and _spatial_compatible(latent, target_spatial):
-            return io.NodeOutput(latent, f"{segment_label}: loaded from index cache")
+            if _duration_compatible(latent, expected_video_frames):
+                return io.NodeOutput(latent, f"{segment_label}: loaded from index cache")
+            actual_tokens = _latent_temporal_frames(latent)
+            print(
+                f"[H3缓存跳过] Segment {int(segment_index)+1}: seg_{int(segment_index):04d}.pt "
+                f"时长 {actual_tokens} 个 latent token，与当前计划的 "
+                f"{expected_video_frames} 帧不符（时间线改过段长？），忽略。",
+                flush=True,
+            )
         if latent is not None and not _spatial_compatible(latent, target_spatial):
             actual = _latent_spatial_dims(latent)
             print(
@@ -693,7 +749,8 @@ class MiniMaxH3SegmentIndexCacheLoad(io.ComfyNode):
             content_path = _cache_path(cache_key)
             if content_path.is_file():
                 latent = _try_load_latent(content_path)
-                if latent is not None and _spatial_compatible(latent, target_spatial):
+                if (latent is not None and _spatial_compatible(latent, target_spatial)
+                        and _duration_compatible(latent, expected_video_frames)):
                     _backfill_index_cache(int(segment_index), latent, content_path.name)
                     return io.NodeOutput(
                         latent,
@@ -703,20 +760,18 @@ class MiniMaxH3SegmentIndexCacheLoad(io.ComfyNode):
         # 3) Last resort: scan content caches by stamped metadata or by latent
         #    temporal-dimension matching (converted from video-frame segment length),
         #    restricted to the current resolution.
-        seg_lengths = None
-        if segment_lengths_json:
-            try:
-                seg_lengths = json.loads(segment_lengths_json)
-            except Exception:
-                pass
         latent = _load_segment_from_fallback(int(segment_index), seg_lengths, target_spatial)
         if latent is not None:
             return io.NodeOutput(
                 latent,
                 f"{segment_label}: loaded from scanned content cache (per-index file auto-created)",
             )
+        duration_note = (
+            f"（磁盘上的旧缓存时长与当前计划的 {expected_video_frames} 帧不符，已拒绝。）"
+            if expected_video_frames else ""
+        )
         raise ValueError(
-            f"选择运行：{segment_label} 在当前分辨率 {res_note} 下没有可用缓存。"
+            f"选择运行：{segment_label} 在当前分辨率 {res_note} 下没有可用缓存。{duration_note}"
             "磁盘上的缓存可能是其它分辨率（改分辨率后旧缓存会失效）。"
             "请先以当前分辨率完整运行全部段一次（或单独勾选该段），使缓存按当前分辨率落盘，"
             "之后未勾选段即可从磁盘填充。"
@@ -1807,8 +1862,62 @@ def load_builtin_unet(unet_name: str, weight_dtype: str = "default"):
         model_options["fp8_optimizations"] = True
     elif weight_dtype == "fp8_e5m2":
         model_options["dtype"] = torch.float8_e5m2
-    unet_path = folder_paths.get_full_path_or_raise("diffusion_models", unet_name)
+    from .xiaoneng_model_api import resolve_model_path
+
+    unet_path = resolve_model_path("diffusion_models", unet_name)
     return comfy.sd.load_diffusion_model(unet_path, model_options=model_options)
+
+
+def apply_builtin_loras(model, lora_stack=""):
+    """Chain an optional number of LoRA nodes right after UNETLoader.
+
+    ``lora_stack`` is a JSON array of
+    ``{"name": str, "strength": float, "mode": "auto|branch|fold|ref", "enabled": bool}``.
+    Equivalent to wiring N LoraLoader nodes after the UNET; patches both the
+    ComfyUI model and the Tela native LoRA tracker (via ``record_tela_lora``).
+    """
+    import json
+    import comfy.sd
+    import comfy.utils
+    import folder_paths
+    from .tela_handoff import record_tela_lora, _VALID_LORA_MODES
+
+    raw = str(lora_stack or "").strip()
+    if not raw or raw in ("[]", "none"):
+        return model
+    try:
+        items = json.loads(raw)
+    except Exception as exc:
+        logging.warning("[xiaoneng_director] LoRA 列表解析失败，已忽略：%s", exc)
+        return model
+    if not isinstance(items, list):
+        return model
+    for item in items:
+        if not isinstance(item, dict) or item.get("enabled") is False:
+            continue
+        name = str(item.get("name") or "").strip()
+        try:
+            strength = float(item.get("strength", 1.0) or 0.0)
+        except (TypeError, ValueError):
+            strength = 0.0
+        mode = str(item.get("mode") or "auto")
+        if mode not in _VALID_LORA_MODES:
+            mode = "auto"
+        if not name or name == "none" or strength == 0.0:
+            continue
+        lora_path = folder_paths.get_full_path("loras", name)
+        if not lora_path:
+            logging.warning("[xiaoneng_director] LoRA 文件不存在，已跳过：%s", name)
+            continue
+        lora = comfy.utils.load_torch_file(lora_path, safe_load=True)
+        patched, _ = comfy.sd.load_lora_for_models(model, None, lora, strength, 0.0)
+        try:
+            record_tela_lora(model, patched, lora_path, strength, mode=mode)
+        except Exception as exc:
+            logging.debug("[xiaoneng_director] Tela LoRA 记录跳过：%s", exc)
+        model = patched
+        logging.warning("[xiaoneng_director] LoRA 已加载：%s（强度 %s，模式 %s）", name, strength, mode)
+    return model
 
 
 def load_builtin_clip(clip_name: str, clip_type: str = "minimax", device: str = "default"):
@@ -1823,7 +1932,9 @@ def load_builtin_clip(clip_name: str, clip_type: str = "minimax", device: str = 
     model_options: dict = {}
     if device == "cpu":
         model_options["load_device"] = model_options["offload_device"] = torch.device("cpu")
-    clip_path = folder_paths.get_full_path_or_raise("text_encoders", clip_name)
+    from .xiaoneng_model_api import resolve_model_path
+
+    clip_path = resolve_model_path("text_encoders", clip_name)
     resolved_type = getattr(comfy.sd.CLIPType, str(clip_type).upper(), comfy.sd.CLIPType.MINIMAX)
     return comfy.sd.load_clip(
         ckpt_paths=[clip_path],
@@ -1846,7 +1957,9 @@ def load_builtin_vae(vae_name: str):
         sd = {"pixel_space_vae": torch.tensor(1.0)}
         metadata = None
     else:
-        vae_path = folder_paths.get_full_path_or_raise("vae", vae_name)
+        from .xiaoneng_model_api import resolve_model_path
+
+        vae_path = resolve_model_path("vae", vae_name)
         sd, metadata = comfy.utils.load_torch_file(vae_path, return_metadata=True)
     vae = comfy.sd.VAE(sd=sd, metadata=metadata)
     vae.throw_exception_if_invalid()
@@ -2896,6 +3009,10 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                     options=_builtin_unet_names(), default=_default_unet_name(),
                     tooltip="扩散模型文件（等价于 UNETLoader）。外部 model 连线优先。",
                 ),
+                io.String.Input(
+                    "lora_stack", display_name="LoRA 加载链", default="", multiline=True,
+                    tooltip="UNET 之后可选数量 LoRA（JSON 数组，含 name/strength/mode/enabled）；等价于在 UNET 后串接多个 LoraLoader 节点。",
+                ),
                 io.Combo.Input(
                     "clip_name", display_name="文本编码器",
                     options=_builtin_clip_names(), default=_default_clip_name(),
@@ -2955,7 +3072,7 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
     @classmethod
     def execute(
         cls, model=None, clip=None, vae=None, audio_vae=None, finite_plan=None,
-        unet_name="", clip_name="", video_vae_name="", audio_vae_name="",
+        unet_name="", lora_stack="", clip_name="", video_vae_name="", audio_vae_name="",
         sampler_name="euler", scheduler="simple", steps=8, denoise=1.0,
         sampler=None, sigmas=None, seed=0,
         continue_audio_latent=True, ref_image_size="match",
@@ -2973,6 +3090,8 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
             vae = load_builtin_vae(video_vae_name)
         if audio_vae is None:
             audio_vae = load_builtin_vae(audio_vae_name)
+        # LoRA chain right after UNETLoader (or external model), before sampling.
+        model = apply_builtin_loras(model, lora_stack)
         # Resolve the sampling stack. An externally connected sampler/sigmas link
         # wins (old workflows); otherwise build them from the built-in controls so
         # the whole sampling stack lives inside the director node.
@@ -3077,14 +3196,22 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                 if segments_export:
                     skipped_numbers.append(number)
                     continue
-                has_cache = _segment_has_usable_cache(index, cache_key, target_spatial)
+                _plan_lengths = finite.get("segment_lengths") or []
+                _expected_frames = (
+                    int(_plan_lengths[index])
+                    if index < len(_plan_lengths) else None
+                )
+                has_cache = _segment_has_usable_cache(
+                    index, cache_key, target_spatial, _expected_frames,
+                )
                 if not has_cache:
                     skipped_numbers.append(number)
                     # 醒目警告（AIMixer skipped_no_cache 语义）：逐段高亮打印，
                     # 避免一行普通 print 被 seeder/进度日志淹没而看不出空跑。
                     print(
                         f"\n[H3跳过警告] ⚠ Segment {number}/{finite['segment_count']}："
-                        f"未勾选且当前分辨率无可用缓存 → 本段被跳过，不进成片。\n"
+                        f"未勾选且当前分辨率/时长无可用缓存 → 本段被跳过，不进成片。\n"
+                        f"    （时间线改过段长时，旧时长缓存会被拒绝；见上方 [H3缓存跳过] 提示。）\n"
                         f"    处置：① 勾选本段后重跑；或 ② 先全选跑一次让缓存落盘。\n",
                         flush=True,
                     )

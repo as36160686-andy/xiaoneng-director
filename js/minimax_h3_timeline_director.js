@@ -32,9 +32,9 @@ const TIMELINE_EN = {
   runThisSegment: "Run this segment", selectAllSegments: "Select all", allSegmentsSelected: "All {count} segments selected", allSegmentsCleared: "All {count} segments cleared", noSegmentSelected: "Select at least one segment to run", segmentRunOn: "RUN", segmentRunOff: "SKIP",
   brandPlanner: "MiniMax H3 Director", brandDirector: "MiniMax H3 Timeline Director (Compatibility)",
   addVideo: "＋ Video", addImage: "＋ Image", addAudio: "＋ Audio", splitAtPlayhead: "✂ Split at Playhead", ready: "Ready",
-  newProject: "＋ New Project", newProjectHint: "Clear the timeline, all assets, and prompts to start a fresh task (cannot be undone).",
-  newProjectConfirm: "Start a new project? This clears the timeline, all videos/images/audio, every segment and prompt, and removes cached segment files. This cannot be undone.",
-  newProjectCancelled: "New project cancelled", newProjectDone: "New project created — timeline, assets and prompts cleared",
+  newProject: "⟳ Refresh Page", newProjectHint: "Refresh this video page: clear the timeline, assets and prompts (saved projects are not affected).",
+  newProjectConfirm: "Refresh this page? This clears the timeline, all videos/images/audio, every segment and prompt, and removes cached segment files. Saved projects are not affected. This cannot be undone.",
+  newProjectCancelled: "Refresh cancelled", newProjectDone: "Page refreshed — timeline, assets and prompts cleared",
   presetLoaded: "Loaded preset: {name}",
   clearCache: "Clear cache",
   clearCacheConfirm: "Found {count} segment cache files ({size}). Clear all of them? After clearing, run ALL segments once (select all) to rebuild caches — until then, unchecked segments have no cache to fill from.",
@@ -44,10 +44,11 @@ const TIMELINE_EN = {
   packImportClearCacheConfirm: "Director pack imported. {count} segment cache file(s) ({size}) detected. Clear them now? Stale caches may not match the new timeline and could cause skipped or incorrectly reused segments.",
   packImportCacheCleared: "Director pack imported; cleared {count} old cache files.",
   selectionStart: "Selection start", selectionEnd: "Selection end", zoom: "Zoom", fitAll: "Fit all", matchNearestGap: "Match nearest gap",
-  materialSegments: "Material segments", updateSegments: "Update segments", secondPass: "Two-stage sampling", secondPassModel: "Upscaler", secondPassHighSteps: "High-res steps", secondPassModelMissing: "No latent upscaler found", secondPassOn: "Two-stage sampling enabled for every segment", secondPassOff: "Two-stage sampling disabled", secondPassModelChanged: "Two-stage upscaler: {model}", secondPassHighStepsChanged: "High-res sampling steps: {steps}", exportMode: "Export mode", exportModeAll: "Export all", exportModeSegments: "Export by segment", exportModeAllOn: "Export mode: Export all (unchecked segments filled from cache)", exportModeSegmentsOn: "Export mode: Export by segment (only checked segments, no cache fill)", timelineHelp: "Drag clips/playhead · Edge snapping · Selection duration = generation duration",
+  materialSegments: "Material segments", updateSegments: "Update segments", secondPass: "Two-stage sampling", secondPassModel: "Upscaler", secondPassHighSteps: "High-res steps", secondPassModelMissing: "No latent upscaler found", secondPassOn: "Two-stage sampling enabled for every segment", secondPassOff: "Two-stage sampling disabled", secondPassModelChanged: "Two-stage upscaler: {model}", secondPassHighStepsChanged: "High-res sampling steps: {steps}", enableLora: "Enable LoRA", enableLoraHint: "Apply the LoRA stack configured in Settings when checked", enableLoraOn: "LoRA enabled", enableLoraOff: "LoRA disabled", exportMode: "Export mode", exportModeAll: "Export all", exportModeSegments: "Export by segment", exportModeAllOn: "Export mode: Export all (unchecked segments filled from cache)", exportModeSegmentsOn: "Export mode: Export by segment (only checked segments, no cache fill)", timelineHelp: "Drag clips/playhead · Edge snapping · Selection duration = generation duration",
   referenceVideo: "Reference video", videoAudio: "Video audio", off: "Off", on: "On", noClipSelected: "No clip selected",
   previewEmpty: "Move the red playhead over a video clip to preview that position", previewTitle: "Low-resolution monitor · up to 480×270 / 12 fps",
   finalVideoTitle: "Final video · playback", finalVideoEmpty: "The finished video will appear here after rendering", finalVideoPlay: "▶ Play", finalVideoPause: "❚❚ Pause", finalVideoClear: "Clear",
+  finalVideoMute: "Mute", finalVideoUnmute: "Unmute", autoplayBlocked: "The browser blocked auto-play with sound — click ▶ to play",
   noPreviewVideo: "No video is available for preview", playPreview: "▶ Play preview", pausePreview: "❚❚ Pause preview",
   previewNote: "Preview uses a low-resolution silent proxy only. Generation decodes the source at the selected reference size; the track switch controls source audio.",
   genStageTitle: "Generation progress", genStageIdle: "Idle · waiting for generation", genStageSegment: "Segment {seg}/{total}",
@@ -104,14 +105,14 @@ const TIMELINE_EN = {
   accelEngineHint: "Engine changed to {engine}; the acceleration profile follows the engine automatically.",
 };
 
-// New Project labels are pinned to Chinese: users asked for the button and its
-// confirmation dialog to stay Chinese regardless of the ComfyUI UI language.
+// Refresh Page (formerly New Project) labels are pinned to Chinese: the button
+// and its confirmation dialog stay Chinese regardless of the UI language.
 const TIMELINE_NEW_PROJECT_ZH = {
-  newProject: "＋ 新建项目",
-  newProjectHint: "清空时间线、所有素材和提示词，相当于新建一个任务（不可撤销）。",
-  newProjectConfirm: "确定新建项目吗？这将清空时间线、全部视频/图片/音频、所有分段与提示词，并清理已生成的分段缓存。此操作不可撤销。",
-  newProjectCancelled: "已取消新建项目",
-  newProjectDone: "已新建项目：时间线、素材和提示词已清空",
+  newProject: "⟳ 刷新页面",
+  newProjectHint: "刷新当前视频生成页面：清空时间线、所有素材和提示词（不影响已保存的项目）。",
+  newProjectConfirm: "确定刷新页面吗？这将清空当前视频时间线、全部视频/图片/音频、所有分段与提示词，并清理已生成的分段缓存。已保存的项目不受影响，此操作不可撤销。",
+  newProjectCancelled: "已取消刷新页面",
+  newProjectDone: "已刷新页面：时间线、素材和提示词已清空",
 };
 
 // Engine selector is pinned to Chinese as requested: "Engine" must read "引擎"
@@ -137,7 +138,12 @@ const TIMELINE_RESOLUTION_ZH = {
   resolutionApplied: "分辨率：{width}×{height}（{aspect} · {mp} MP）",
   resolutionCustomApplied: "分辨率：{width}×{height}（自定义）",
 };
-const TIMELINE_PINNED_ZH = { ...TIMELINE_NEW_PROJECT_ZH, ...TIMELINE_ENGINE_ZH, ...TIMELINE_RESOLUTION_ZH };
+const TIMELINE_PLAYER_ZH = {
+  finalVideoMute: "静音",
+  finalVideoUnmute: "取消静音",
+  autoplayBlocked: "浏览器拦截了有声自动播放，请点 ▶ 播放",
+};
+const TIMELINE_PINNED_ZH = { ...TIMELINE_NEW_PROJECT_ZH, ...TIMELINE_ENGINE_ZH, ...TIMELINE_RESOLUTION_ZH, ...TIMELINE_PLAYER_ZH };
 let timelineMessages = { ...TIMELINE_EN, ...TIMELINE_PINNED_ZH };
 let timelineLocalePromise;
 const activeLocale = () => {
@@ -214,7 +220,7 @@ function installStyles() {
     .m3td-accel-status { padding:2px 8px; border:1px solid #333d50; border-radius:4px;
       background:#1a2029; color:#8fa1bb; font-size:12px; white-space:nowrap; }
     .m3td-field input:focus,.m3td-field select:focus { border-color:var(--cyan); }
-    .m3td-help { flex:1 1 220px; margin-left:auto; color:#9da9bc; text-align:right; }
+    .m3td-help { flex:0 1 auto; color:#9da9bc; text-align:left; }
     .m3td-timeline-shell { display:grid; grid-template-columns:108px minmax(0,1fr); border-bottom:1px solid var(--line); }
     .m3td-labels { background:#151a22; border-right:1px solid var(--line); padding-top:26px; }
     .m3td-track-label { display:flex; height:94px; align-items:center; padding:0 10px; border-top:1px solid #272e3b; color:#aab5c7; }
@@ -302,6 +308,7 @@ function installStyles() {
     .m3td-inspector { display:flex; flex-wrap:wrap; gap:6px 10px; align-items:center; min-height:38px; padding:6px 10px; background:#171c25;
       border-bottom:1px solid var(--line); color:var(--muted); }
     .m3td-inspector strong { color:#dfe8f7; max-width:190px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .m3td-inspector .m3td-help { margin-left:0; }
     .m3td-inspector .m3td-field input { width:66px; }
     .m3td-inspector .m3td-field select { width:98px; }
     .m3td-preview { display:grid; grid-template-columns:minmax(240px,340px) minmax(0,1fr) minmax(220px,300px); gap:10px; min-height:236px;
@@ -315,6 +322,20 @@ function installStyles() {
       border:1px solid #30394a; border-radius:6px; background:#05070a; }
     .m3td-final-video { display:none; width:100%; height:100%; object-fit:contain; background:#000; }
     .m3td-final-empty { padding:12px; text-align:center; color:#717d91; font-size:12px; line-height:1.5; }
+    /* 成片播放控制条：放在 .m3td-final-screen 内部，全屏时随视频一起放大 */
+    .m3td-final-ctl { position:absolute; left:0; right:0; bottom:0; z-index:6; display:flex; align-items:center; gap:7px;
+      padding:4px 8px 5px; color:#dce8f8; font-size:11px;
+      background:linear-gradient(180deg, rgba(0,0,0,0) 0%, rgba(0,0,0,.82) 45%); }
+    .m3td-final-ctl-btn { flex:none; width:24px; height:24px; display:flex; align-items:center; justify-content:center;
+      border:1px solid #46536b; border-radius:6px; background:rgba(24,30,42,.9); color:#dce8f8;
+      font-size:11px; line-height:1; cursor:pointer; padding:0; }
+    .m3td-final-ctl-btn:hover { border-color:#6f8cc0; background:rgba(38,48,66,.95); }
+    .m3td-final-time { flex:none; font:11px/1 ui-monospace,Consolas,monospace; color:#a9b8cc; white-space:nowrap; }
+    .m3td-final-seek { flex:1 1 auto; min-width:30px; height:14px; accent-color:#4fe0d8; cursor:pointer; }
+    .m3td-final-vol { flex:none; width:62px; height:14px; accent-color:#4fe0d8; cursor:pointer; }
+    .m3td-final-screen:fullscreen .m3td-final-ctl { padding:10px 18px 12px; font-size:13px; gap:11px; }
+    .m3td-final-screen:fullscreen .m3td-final-ctl-btn { width:32px; height:32px; font-size:14px; }
+    .m3td-final-screen:fullscreen .m3td-final-vol { width:110px; height:18px; }
     .m3td-final-bar { display:flex; align-items:center; gap:8px; min-width:0; }
     .m3td-final-title { flex:0 0 auto; color:#dce8f8; font-weight:700; font-size:12px; }
     .m3td-final-name { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#98a5b9; font-size:11px; }
@@ -490,6 +511,17 @@ function forwardWheelEvent(event, canvas, focusedInput = null) {
     input.scrollLeft += event.deltaX * unit;
     return true;
   }
+  // v0.27：提示词框等容器改为内部滚动后，滚轮不能一律吞给画布（否则框内无法滚动）。
+  // 从事件目标向上找第一个"真正可滚动"的祖先；时间线视口除外（那里滚轮仍归画布缩放）。
+  let el = event.target instanceof Element ? event.target : null;
+  while (el && el !== document.body) {
+    if (el.matches?.(".m3td-viewport, .m3td-stage")) break;
+    try {
+      const cs = getComputedStyle(el);
+      if ((cs.overflowY === "auto" || cs.overflowY === "scroll") && el.scrollHeight > el.clientHeight + 1) return false;
+    } catch (_) { /* ignore */ }
+    el = el.parentElement;
+  }
   if (!canvas) return false;
   event.preventDefault();
   event.stopPropagation();
@@ -513,7 +545,8 @@ window.addEventListener("wheel",event=>{
 },{capture:true,passive:false});
 
 function emptyState() {
-  return { version: 10, fps: 24, globalPrompt:"", secondPass:false, secondPassModel:"", secondPassHighSteps:4, exportMode:"all", engineForce:"auto", telaAccel:{enabled:true,spark:true,sparkTopk:0.2,stepCache:"tea",stepCacheThresh:0.22,reuse:true,refCache:"auto",cudaGraph:true}, resolution:{aspectRatio:DEFAULT_ASPECT_RATIO,megapixels:DEFAULT_MEGAPIXELS}, selection: { start: 0, duration: 5 }, videoAudioEnabled: true, videoClips: [], images: [], audios: [], segmentConfig:{count:1,activeIndex:0,mode:"timeline",segments:createWindows([],1,5*24)} };
+  // v0.44.5：二采默认开启＋BF16 潜空间放大模型＋高清 2 步（用户裁定默认值）
+  return { version: 10, fps: 24, globalPrompt:"", secondPass:true, secondPassModel:"minimax_h3_latent_upscaler_3d_bf16.safetensors", secondPassHighSteps:2, enableLora:false, exportMode:"all", engineForce:"comfyui", telaAccel:{enabled:true,spark:true,sparkTopk:0.2,stepCache:"tea",stepCacheThresh:0.22,reuse:true,refCache:"auto",cudaGraph:true}, resolution:{aspectRatio:DEFAULT_ASPECT_RATIO,megapixels:DEFAULT_MEGAPIXELS}, selection: { start: 0, duration: 5 }, videoAudioEnabled: true, videoClips: [], images: [], audios: [], segmentConfig:{count:1,activeIndex:0,mode:"timeline",segments:createWindows([],1,5*24)} };
 }
 
 // Tela's native acceleration switches. They are pure runtime optimisations:
@@ -582,6 +615,7 @@ function normalizeState(raw) {
   base.secondPass = raw.secondPass === true;
   base.secondPassModel = String(raw.secondPassModel || "");
   base.secondPassHighSteps = Math.max(1, Math.floor(num(raw.secondPassHighSteps, 4)));
+  base.enableLora = raw.enableLora === true;
   base.exportMode = raw.exportMode === "segments" ? "segments" : "all";
   base.engineForce = ["auto","tela","comfyui"].includes(raw.engineForce) ? raw.engineForce : "auto";
   base.telaAccel = normalizeTelaAccel(raw.telaAccel);
@@ -965,13 +999,13 @@ class TimelineDirectorUI {
         ${this.isPlanner?`<label class="m3td-field"><input data-field="secondPass" type="checkbox"> ${esc(tr("secondPass"))}</label>`:""}
         ${this.isPlanner?`<label class="m3td-field">${esc(tr("secondPassModel"))} <select class="m3td-upscaler-select" data-field="secondPassModel">${upscalerOptions}</select></label>`:""}
         ${this.isPlanner?`<label class="m3td-field">${esc(tr("secondPassHighSteps"))} <input data-field="secondPassHighSteps" type="number" min="1" step="1" style="width:4.5em"></label>`:""}
-        <span class="m3td-help">${esc(tr("timelineHelp"))}</span>
+        ${this.isPlanner?`<label class="m3td-field m3td-enable-lora-field" title="${esc(tr("enableLoraHint"))}"><input type="checkbox" data-field="enableLora"> ${esc(tr("enableLora"))}</label>`:""}
       </div>
       <div class="m3td-timeline-shell">
         <div class="m3td-labels"><div class="m3td-track-label">${esc(tr("referenceVideo"))}</div><div class="m3td-track-label audio"><span>${esc(tr("videoAudio"))}</span><button class="m3td-audio-toggle" data-action="videoAudioToggle" type="button">${esc(tr("off"))}</button></div></div>
         <div class="m3td-viewport"><div class="m3td-stage"></div></div>
       </div>
-      <div class="m3td-inspector"><span>${esc(tr("noClipSelected"))}</span></div>
+      <div class="m3td-inspector"><span>${esc(tr("noClipSelected"))}</span><span class="m3td-help">${esc(tr("timelineHelp"))}</span></div>
       <div class="m3td-preview">
         <div class="m3td-preview-screen"><video class="m3td-preview-video" muted playsinline preload="metadata"></video><img class="m3td-preview-gen" alt="" style="display:none;width:100%;height:100%;object-fit:contain;background:#000;"><div class="m3td-preview-empty">${esc(tr("previewEmpty"))}</div></div>
         <div class="m3td-preview-side">
@@ -988,12 +1022,20 @@ class TimelineDirectorUI {
           <div class="m3td-preview-note">${esc(tr("previewNote"))}</div>
         </div>
         <div class="m3td-preview-final">
-          <div class="m3td-final-screen"><video class="m3td-final-video" muted playsinline preload="metadata"></video><div class="m3td-final-empty">${esc(tr("finalVideoEmpty"))}</div></div>
+          <div class="m3td-final-screen">
+            <video class="m3td-final-video" playsinline preload="metadata"></video>
+            <div class="m3td-final-empty">${esc(tr("finalVideoEmpty"))}</div>
+            <div class="m3td-final-ctl">
+              <button type="button" class="m3td-final-ctl-btn" data-action="finalVideoToggle" title="${esc(tr("播放 / 暂停", "Play / Pause"))}">▶</button>
+              <span class="m3td-final-time" data-role="final-time">0:00 / 0:00</span>
+              <input type="range" class="m3td-final-seek" data-role="final-seek" min="0" max="1000" step="1" value="0" title="${esc(tr("播放进度", "Seek"))}">
+              <button type="button" class="m3td-final-ctl-btn" data-action="finalVideoMute" title="${esc(tr("静音 / 取消静音", "Mute / Unmute"))}">🔊</button>
+              <input type="range" class="m3td-final-vol" data-role="final-vol" min="0" max="100" step="1" value="100" title="${esc(tr("音量", "Volume"))}">
+            </div>
+          </div>
           <div class="m3td-final-bar">
             <span class="m3td-final-title">${esc(tr("finalVideoTitle"))}</span>
             <span class="m3td-final-name"></span>
-            <button class="m3td-final-btn" data-action="finalVideoPlay" type="button">${esc(tr("finalVideoPlay"))}</button>
-            <button class="m3td-final-btn" data-action="finalVideoClear" type="button">${esc(tr("finalVideoClear"))}</button>
           </div>
         </div>
       </div>
@@ -1029,9 +1071,14 @@ class TimelineDirectorUI {
     this.finalVideo = this.root.querySelector(".m3td-final-video");
     this.finalVideoEmpty = this.root.querySelector(".m3td-final-empty");
     this.finalVideoName = this.root.querySelector(".m3td-final-name");
-    this.finalVideoPlayBtn = this.root.querySelector('[data-action="finalVideoPlay"]');
-    this.finalVideoClearBtn = this.root.querySelector('[data-action="finalVideoClear"]');
+    this.finalToggleBtn = this.root.querySelector('[data-action="finalVideoToggle"]');
+    this.finalMuteBtn = this.root.querySelector('[data-action="finalVideoMute"]');
+    this.finalSeek = this.root.querySelector('[data-role="final-seek"]');
+    this.finalVol = this.root.querySelector('[data-role="final-vol"]');
+    this.finalTime = this.root.querySelector('[data-role="final-time"]');
     this.finalVideoUrl = "";
+    this.finalSeeking = false;
+    this.bindFinalControls();
     this.genStageEl = this.root.querySelector('[data-role="gen-stage"]');
     this.stageSegEl = this.root.querySelector('[data-role="stage-seg"]');
     this.stageRows = this.genStageEl ? Array.from(this.genStageEl.querySelectorAll("[data-stage]")) : [];
@@ -1069,8 +1116,6 @@ class TimelineDirectorUI {
       this.setStatus(tr(this.state.videoAudioEnabled ? "audioReferenceOn" : "audioReferenceOff"));
     };
     this.previewVideo.ontimeupdate = () => this.followPreviewPlayback();
-    if(this.finalVideoPlayBtn)this.finalVideoPlayBtn.onclick=()=>this.toggleFinalPlayback();
-    if(this.finalVideoClearBtn)this.finalVideoClearBtn.onclick=()=>this.clearFinalVideo();
     for (const input of this.root.querySelectorAll("[data-upload]")) {
       if(input.dataset.upload==="pack")continue;
       input.onchange = async () => {
@@ -1092,6 +1137,7 @@ class TimelineDirectorUI {
     const secondPassInput = this.root.querySelector('[data-field="secondPass"]');
     const secondPassModelInput = this.root.querySelector('[data-field="secondPassModel"]');
     const secondPassHighStepsInput = this.root.querySelector('[data-field="secondPassHighSteps"]');
+    const enableLoraInput = this.root.querySelector('[data-field="enableLora"]');
     const exportModeSelect = this.root.querySelector('[data-field="exportMode"]');
     const engineForceSelect = this.root.querySelector('[data-field="engineForce"]');
     const aspectSelect = this.root.querySelector('[data-field="aspectRatio"]');
@@ -1123,6 +1169,10 @@ class TimelineDirectorUI {
         this.state.secondPassHighSteps=Math.max(1,Math.floor(num(secondPassHighStepsInput.value,4)));
         this.sync(false);
         this.setStatus(tr("secondPassHighStepsChanged",{steps:this.state.secondPassHighSteps}));
+      } else if (enableLoraInput && event.target === enableLoraInput) {
+        this.state.enableLora=enableLoraInput.checked;
+        this.sync(false);
+        this.setStatus(tr(this.state.enableLora ? "enableLoraOn" : "enableLoraOff"));
       } else if (exportModeSelect && event.target === exportModeSelect) {
         this.state.exportMode = exportModeSelect.value === "segments" ? "segments" : "all";
         this.sync(false);
@@ -1343,6 +1393,8 @@ class TimelineDirectorUI {
       secondPassHighStepsInput.value=this.state.secondPassHighSteps;
       secondPassHighStepsInput.disabled=!this.state.secondPass;
     }
+    const enableLoraInput=this.root.querySelector('[data-field="enableLora"]');
+    if(enableLoraInput)enableLoraInput.checked=this.state.enableLora===true;
     const exportModeSelect=this.root.querySelector('[data-field="exportMode"]');
     if(exportModeSelect)exportModeSelect.value=this.state.exportMode==="segments"?"segments":"all";
     const engineForceSelect=this.root.querySelector('[data-field="engineForce"]');
@@ -1397,7 +1449,11 @@ class TimelineDirectorUI {
       const desiredHeight = this.requiredDirectorHeight();
       if (this.directorWidget) this.directorWidget.__m3tdHeight = desiredHeight;
       const widgetHost = this.root.closest?.(".dom-widget") || this.root.parentElement;
-      if (widgetHost) {
+      // 独立工作台里面板已被搬进 .xnd-main（主区），此时 parentElement 是主容器而不是
+      // 节点宿主 —— 把节点宽度钉上去会把整个工作台压成一条、右侧留大片空白。
+      // 只有真正的 .dom-widget 宿主才做尺寸钉定。
+      const inStandalone = !!widgetHost?.closest?.("#xnd-shell");
+      if (widgetHost && !inStandalone) {
         widgetHost.classList.add("m3td-widget-host");
         // The frontend can leave a stale inline `width` on the .dom-widget host
         // (observed 321px, captured before the node reached its real width) and
@@ -1887,7 +1943,8 @@ class TimelineDirectorUI {
 
   renderInspector() {
     const clip = this.state.videoClips.find(c => c.id === this.selectedId);
-    if (!clip) { this.inspector.innerHTML = `<span>${esc(tr("noClipInspector"))}</span>`; return; }
+    const helpHtml = `<span class="m3td-help">${esc(tr("timelineHelp"))}</span>`;
+    if (!clip) { this.inspector.innerHTML = `<span>${esc(tr("noClipInspector"))}</span>${helpHtml}`; return; }
     const nodeWidth=this.node.widgets?.find(widget=>widget.name==="width")?.value;
     const nodeHeight=this.node.widgets?.find(widget=>widget.name==="height")?.value;
     const referenceWidth=alignReferenceDimension(clip.referenceWidth||nodeWidth||832);
@@ -1899,7 +1956,8 @@ class TimelineDirectorUI {
       <label class="m3td-field">${esc(tr("videoPurpose"))} <select data-mode><option value="guide" ${clip.referenceMode === "guide" ? "selected" : ""}>${esc(tr("fixedGuide"))}</option><option value="edit" ${clip.referenceMode === "edit" ? "selected" : ""}>${esc(tr("editableReference"))}</option><option value="boundary" ${clip.referenceMode === "boundary" ? "selected" : ""}>${esc(tr("boundaryOnly"))}</option></select></label>
       <label class="m3td-field">${esc(tr("referenceWidth"))} <input data-reference-size="referenceWidth" type="number" min="32" max="16384" step="32" value="${referenceWidth}"></label>
       <label class="m3td-field">${esc(tr("referenceHeight"))} <input data-reference-size="referenceHeight" type="number" min="32" max="16384" step="32" value="${referenceHeight}"></label>
-      <span>${esc(clip.hasAudio ? tr(this.state.videoAudioEnabled ? "sourceAudioOn" : "sourceAudioOff") : tr("noSourceAudio"))}</span>`;
+      <span>${esc(clip.hasAudio ? tr(this.state.videoAudioEnabled ? "sourceAudioOn" : "sourceAudioOff") : tr("noSourceAudio"))}</span>
+      ${helpHtml}`;
     for (const input of this.inspector.querySelectorAll("input[data-edit]")) input.onchange = () => {
       const key=input.dataset.edit, value=Math.max(0,num(input.value));
       if (key === "duration") clip.duration=clamp(value,5/24,Math.max(5/24,clip.sourceDuration-clip.trimStart));
@@ -2447,7 +2505,7 @@ class TimelineDirectorUI {
 
   // 成片播放区：渲染完成后由 onExecuted 钩子调用，把保存的视频放进
   // 「低清视频监看」右侧的独立播放区（不占用监看面板本身）。
-  showFinalVideo(entry) {
+  showFinalVideo(entry, options = {}) {
     if (!this.finalVideo) return;
     const filename = String(entry?.filename || "");
     const subfolder = String(entry?.subfolder || "");
@@ -2462,11 +2520,20 @@ class TimelineDirectorUI {
     if (this.finalVideoEmpty) this.finalVideoEmpty.style.display = "none";
     if (this.finalVideoName) this.finalVideoName.textContent = filename;
     this.setFinalPlayButton(false);
+    this.resetFinalControls();
     const autoplay = (this.node.widgets || []).some((w) => w.name === "autoplay" && w.value === true);
-    if (autoplay) {
+    if (autoplay && options?.autoplay !== false) {
       const p = this.finalVideo.play?.();
-      if (p?.catch) p.catch(() => { /* 自动播放被拦截时保持暂停 */ });
+      // 有声自动播放常被浏览器拦截 → 明确提示用户点播放，而不是静默失败
+      if (p?.catch) p.catch(() => { this.setStatus(tr("autoplayBlocked")); });
     }
+  }
+
+  /** 换片/清空时把进度条、时间、音量控件复位 */
+  resetFinalControls() {
+    if (this.finalSeek) this.finalSeek.value = "0";
+    if (this.finalTime) this.finalTime.textContent = "0:00 / 0:00";
+    this.finalSeeking = false;
   }
 
   clearFinalVideo() {
@@ -2481,6 +2548,7 @@ class TimelineDirectorUI {
     }
     if (this.finalVideoName) this.finalVideoName.textContent = "";
     this.setFinalPlayButton(false);
+    this.resetFinalControls();
   }
 
   toggleFinalPlayback() {
@@ -2488,7 +2556,10 @@ class TimelineDirectorUI {
     if (!this.finalVideo.src) return;
     if (this.finalVideo.paused) {
       const p = this.finalVideo.play?.();
-      if (p?.catch) p.catch(() => { /* ignore */ });
+      if (p?.catch) p.catch(() => {
+        // 浏览器拦截了自动播放（有声时常见）：提示用户手动点播放
+        this.setStatus(tr("autoplayBlocked"));
+      });
       this.setFinalPlayButton(true);
     } else {
       this.finalVideo.pause();
@@ -2499,6 +2570,96 @@ class TimelineDirectorUI {
   setFinalPlayButton(playing) {
     if (this.finalVideoPlayBtn) {
       this.finalVideoPlayBtn.textContent = playing ? tr("finalVideoPause") : tr("finalVideoPlay");
+    }
+    if (this.finalToggleBtn) {
+      this.finalToggleBtn.textContent = playing ? "❚❚" : "▶";
+      this.finalToggleBtn.title = playing ? tr("finalVideoPause") : tr("finalVideoPlay");
+    }
+  }
+
+  /** 成片播放控制条：播放/暂停、音量（记忆偏好）、静音、进度拖动 */
+  bindFinalControls() {
+    const v = this.finalVideo;
+    if (!v) return;
+    // 音量偏好记忆（跨会话保留）
+    // 注意：localStorage 没有记录时 getItem 返回 null，而 Number(null) === 0，
+    // 直接用会把音量变成 0（静音）—— 必须先判空。
+    let vol = 1;
+    try {
+      const raw = localStorage.getItem("xnd.finalVolume");
+      if (raw !== null && raw !== "") {
+        const saved = Number(raw);
+        if (Number.isFinite(saved) && saved >= 0 && saved <= 1) vol = saved;
+      }
+    } catch (_) { /* ignore */ }
+    v.volume = vol;
+    v.muted = false;
+    if (this.finalVol) this.finalVol.value = String(Math.round(vol * 100));
+
+    const fmt = (sec) => {
+      const s = Math.max(0, Math.floor(Number(sec) || 0));
+      return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+    };
+    const paintTime = () => {
+      if (!this.finalTime) return;
+      const dur = Number.isFinite(v.duration) ? v.duration : 0;
+      this.finalTime.textContent = `${fmt(v.currentTime)} / ${fmt(dur)}`;
+      if (this.finalSeek && !this.finalSeeking && dur > 0) {
+        this.finalSeek.value = String(Math.round((v.currentTime / dur) * 1000));
+      }
+    };
+    const paintMute = () => {
+      if (!this.finalMuteBtn) return;
+      const silent = v.muted || v.volume === 0;
+      this.finalMuteBtn.textContent = silent ? "🔇" : "🔊";
+      this.finalMuteBtn.title = silent ? tr("finalVideoUnmute") : tr("finalVideoMute");
+    };
+    paintTime();
+    paintMute();
+
+    if (this.finalToggleBtn) {
+      this.finalToggleBtn.onclick = (e) => { e.stopPropagation(); this.toggleFinalPlayback(); };
+    }
+    if (this.finalMuteBtn) {
+      this.finalMuteBtn.onclick = (e) => {
+        e.stopPropagation();
+        v.muted = !v.muted;
+        if (!v.muted && v.volume === 0) {
+          v.volume = 1;
+          if (this.finalVol) this.finalVol.value = "100";
+        }
+        paintMute();
+      };
+    }
+    if (this.finalVol) {
+      this.finalVol.oninput = (e) => {
+        e.stopPropagation();
+        const val = Math.max(0, Math.min(1, Number(this.finalVol.value) / 100));
+        v.volume = val;
+        if (val > 0 && v.muted) v.muted = false;
+        try { localStorage.setItem("xnd.finalVolume", String(val)); } catch (_) { /* ignore */ }
+        paintMute();
+      };
+    }
+    if (this.finalSeek) {
+      this.finalSeek.oninput = (e) => {
+        e.stopPropagation();
+        this.finalSeeking = true;
+        const dur = Number.isFinite(v.duration) ? v.duration : 0;
+        if (dur > 0) v.currentTime = (Number(this.finalSeek.value) / 1000) * dur;
+      };
+      this.finalSeek.onchange = () => { this.finalSeeking = false; };
+    }
+    v.addEventListener("timeupdate", paintTime);
+    v.addEventListener("loadedmetadata", paintTime);
+    v.addEventListener("durationchange", paintTime);
+    v.addEventListener("play", () => this.setFinalPlayButton(true));
+    v.addEventListener("pause", () => this.setFinalPlayButton(false));
+    v.addEventListener("volumechange", paintMute);
+    // 控制条上的交互不要冒泡到画布（否则会拖动节点）
+    const ctl = this.root.querySelector(".m3td-final-ctl");
+    if (ctl) for (const event of ["pointerdown", "keydown", "keyup", "wheel"]) {
+      ctl.addEventListener(event, (e) => e.stopPropagation());
     }
   }
 
@@ -2811,10 +2972,9 @@ function clearAllGenPreview(){
     if(ui&&typeof ui.clearGenPreview==="function"){
       try{ui.clearGenPreview();}catch(_){}
     }
-    // 队列结束/取消时清空成片播放区，避免残留上一次的视频。
-    if(ui&&typeof ui.clearFinalVideo==="function"){
-      try{ui.clearFinalVideo();}catch(_){}
-    }
+    // v0.44.10：成片播放区不再随队列结束清空——executing(null) 在全部 onExecuted
+    // 之后才到，清早于展示会把刚放进来的新分段视频立刻抹掉（用户报「成品播放区
+    // 没有更新新生成的视频分段」）。旧视频由下一次 showFinalVideo 覆盖。
   }
 }
 // 兜底：队列执行结束/被取消时清除残留高亮与预览（finish 未发出的异常路径）。

@@ -64,7 +64,7 @@
     }
   },
   "MiniMaxH3TimelineDirector": {
-    "display_name": "Xiaoneng Director",
+    "display_name": "小能·导演台",
     "description": "Compatibility node combining the material planner and plan encoder.",
     "inputs": {
       "clip": {

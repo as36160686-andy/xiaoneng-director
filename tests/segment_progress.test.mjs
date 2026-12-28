@@ -93,7 +93,7 @@ assert(jsSrc.includes('clearSegmentCache({quiet:true,skipConfirm:true})'),
   'New Project must silently clear stale caches (no second prompt)');
 assert(jsSrc.includes('!options.skipConfirm&&!window.confirm(message)'),
   'clearSegmentCache must support skipConfirm for the New Project flow');
-assert(zhLoc.includes('"newProject": "＋ 新建项目"') && enLoc.includes('"newProject": "＋ New Project"'),
-  'both locales must carry the New Project button label');
+assert(zhLoc.includes('"newProject": "⟳ 刷新页面"') && enLoc.includes('"newProject": "⟳ Refresh Page"'),
+  'both locales must carry the Refresh Page button label');
 
 console.log('segment_progress.test.mjs: ALL CHECKS PASSED');

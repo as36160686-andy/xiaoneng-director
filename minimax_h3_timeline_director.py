@@ -45,6 +45,7 @@ from comfy_api.input_impl import VideoFromFile
 from comfy_api.input import VideoInput
 from comfy_api.latest import InputImpl, Types, io
 from comfy_api.latest import ui as _api_ui
+from comfy_api.latest._input_impl.video_types import conformed_frame_indices
 from comfy_execution.graph_utils import GraphBuilder
 from comfy_extras import nodes_minimax_h3 as h3_nodes
 from comfy_extras.nodes_video import CreateVideo, SaveVideo
@@ -1777,6 +1778,17 @@ def _localize_dynamic(inp, names):
 _FORMAT_INPUT = _copy.deepcopy(_SAVE_INPUTS["format"])
 _localize_dynamic(_FORMAT_INPUT, {"codec": "编解码器", "encoding": "编码模式", "crf": "CRF"})
 
+# fps 控件复用核心 CreateVideo schema，但其默认值 30 与 H3 原生 24fps 时间轴
+# 冲突（分段帧数/重叠裁剪/逐段音频对齐全部按 H3_FPS 计算），且该控件在导演台
+# UI 默认隐藏、用户无从改起——曾导致成片按 30fps 重打时间戳而音画错位。这里
+# 覆盖默认值并说明重采样行为；保存节点在编码前会做真正的时基重采样。
+_FPS_INPUT = _copy.deepcopy(_CREATE_INPUTS["fps"])
+_FPS_INPUT.default = 24.0
+_FPS_INPUT.tooltip = (
+    "输出帧率。H3 原生时间轴为 24fps；选择其它值时按最近邻重采样"
+    "（复制/丢弃帧）保持总时长不变，音画不会因此错位。"
+)
+
 
 # ---------------------------------------------------------------------------
 # Lazy re-export of the finite-segment sampler's built-in loader/sampler lists.
@@ -1830,6 +1842,14 @@ def _fs_default_audio_vae():
     return _fs_module().fs_default_audio_vae()
 
 
+def _h3_source_fps() -> Fraction:
+    """H3 原生时间轴帧率：分段画面与音频都按该速率规划/解码。"""
+    try:
+        return Fraction(int(_fs_module().H3_FPS))
+    except Exception:
+        return Fraction(int(FPS))
+
+
 def _resolve_save_settings(fmt, codec_input=None):
     """Parse format/codec exactly like the core SaveVideo.execute.
 
@@ -1879,7 +1899,7 @@ class MiniMaxH3DirectorSaveVideo(io.ComfyNode):
             inputs=[
                 _CREATE_INPUTS["images"],
                 _SAVE_INPUTS["filename_prefix"],
-                _CREATE_INPUTS["fps"],
+                _FPS_INPUT,
                 io.Combo.Input(
                     "bit_depth",
                     options=["auto", 8, 10],
@@ -1910,7 +1930,7 @@ class MiniMaxH3DirectorSaveVideo(io.ComfyNode):
         cls,
         images,
         filename_prefix="video/ComfyUI",
-        fps=30.0,
+        fps=24.0,
         bit_depth="auto",
         color_space="sRGB",
         format="auto",
@@ -1919,6 +1939,13 @@ class MiniMaxH3DirectorSaveVideo(io.ComfyNode):
     ):
         if bit_depth == "auto":
             bit_depth = 10 if color_space in ("HDR", "HDR PQ") else 8
+        # H3 画面天然位于 24fps 时间轴；输出帧率不同时先做最近邻重采样
+        # （复制/丢弃帧）保持总时长——否则只重打时间戳会让画面比声音
+        # 快/慢（音画不同步的根因）。帧率相同时为恒等映射，零开销。
+        source_fps = _h3_source_fps()
+        target_fps = Fraction(fps)
+        if target_fps != source_fps and int(images.shape[0]) > 0:
+            images = images[conformed_frame_indices(int(images.shape[0]), source_fps, target_fps)]
         video = InputImpl.VideoFromComponents(
             Types.VideoComponents(
                 images=images, audio=audio, frame_rate=Fraction(fps)
@@ -2019,6 +2046,10 @@ class MiniMaxH3TimelinePlanner(io.ComfyNode):
                     options=_fs_unet_names(), default=_fs_default_unet(),
                     tooltip="扩散模型文件（等价于 UNETLoader）。",
                 ),
+                io.String.Input(
+                    "lora_stack", display_name="LoRA 加载链", default="", multiline=True,
+                    tooltip="UNET 之后可选数量 LoRA（JSON 数组，含 name/strength/mode/enabled）；由 WebUI「设置 → 模型加载 → LoRA 加载区」维护。",
+                ),
                 io.Combo.Input(
                     "clip_name", display_name="文本编码器",
                     options=_fs_clip_names(), default=_fs_default_clip(),
@@ -2061,7 +2092,7 @@ class MiniMaxH3TimelinePlanner(io.ComfyNode):
                 # ---- 保存视频控件（吸收自 #58 XB_SaveVideo）----
                 # 图像帧/音频来自内部采样器（子图连线），无需外部输入。
                 _SAVE_INPUTS["filename_prefix"],
-                _CREATE_INPUTS["fps"],
+                _FPS_INPUT,
                 io.Combo.Input(
                     "bit_depth", options=["auto", 8, 10], default="auto",
                     tooltip="位深。auto: sRGB=8bit, HDR=10bit",
@@ -2108,7 +2139,7 @@ class MiniMaxH3TimelinePlanner(io.ComfyNode):
     def execute(
         cls,
         width, height, generation_seconds, timeline_data="",
-        unet_name="", clip_name="", video_vae_name="", audio_vae_name="",
+        unet_name="", lora_stack="", clip_name="", video_vae_name="", audio_vae_name="",
         sampler_name="euler", scheduler="simple", steps=8, denoise=1.0,
         seed=0, continue_audio_latent=True, ref_image_size="match",
         live_preview=True, live_preview_every=2, segment_cleanup="auto",
@@ -2137,6 +2168,7 @@ class MiniMaxH3TimelinePlanner(io.ComfyNode):
             id="sampler",
             finite_plan=segment_plan,
             unet_name=unet_name,
+            lora_stack=lora_stack,
             clip_name=clip_name,
             video_vae_name=video_vae_name,
             audio_vae_name=audio_vae_name,
@@ -2243,12 +2275,12 @@ class MiniMaxH3TimelineDirector(io.ComfyNode):
     def define_schema(cls):
         return io.Schema(
             node_id="MiniMaxH3TimelineDirector",
-            display_name="Xiaoneng Director",
+            display_name="小能·导演台",
             description=(
                 "Assemble H3 references on an editable timeline. Overlapping video can use native Add Guide, "
                 "editable reference, or boundary-only mode; gaps automatically anchor their boundary frames."
             ),
-            category="model/conditioning/minimax",
+            category="xiaoneng/视频整合",
             inputs=[
                 io.Clip.Input("clip"),
                 io.Vae.Input("vae"),

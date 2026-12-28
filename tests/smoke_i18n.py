@@ -61,9 +61,9 @@ def main() -> None:
     assert zh_nodes["MiniMaxH3TimelinePlanner"]["display_name"] == "MiniMax H3 导演台"
     assert en_nodes["MiniMaxH3TimelinePlanner"]["display_name"] == "MiniMax H3 Director"
 
-    # New Project button: placed before +Video, clears the whole editor state.
-    assert zh_timeline["newProject"] == "＋ 新建项目"
-    assert en_timeline["newProject"] == "＋ New Project"
+    # Refresh Page button (formerly New Project): placed before +Video, clears the video page state.
+    assert zh_timeline["newProject"] == "⟳ 刷新页面"
+    assert en_timeline["newProject"] == "⟳ Refresh Page"
     assert 'data-action="newProject"' in javascript
     assert 'data-action="newProject"' in javascript.split('data-action="video"')[0], \
         "New Project button must appear before the +Video button"

@@ -1,6 +1,6 @@
 <!doctype html>
 <!--
-  小能导演台 · 独立启动页（Standalone app page）
+  小能·导演台 · 独立启动页（Standalone app page）
   访问 /xiaoneng-director 时由 standalone_app.py 返回本文件。它做三件事：
     1. 启动期间显示带品牌的启动画面；
     2. 内嵌 ComfyUI（带 ?xiaoneng_director=1 参数，前端进入独立模式，
@@ -12,7 +12,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>小能导演台</title>
+<title>小能·导演台</title>
 <style>
   html,body { margin:0; height:100%; background:#0b0e14; overflow:hidden;
     font:14px/1.5 Inter,"Segoe UI","Microsoft YaHei",Arial,sans-serif; color:#e9eef8; }
@@ -42,9 +42,6 @@
 <body>
 <iframe id="app" src="/?xiaoneng_director=1" allow="autoplay; fullscreen; clipboard-read; clipboard-write"></iframe>
 <div id="splash">
-  <div class="logo">导</div>
-  <div class="title">小能导演台</div>
-  <div class="sub">XIAONENG DIRECTOR · MINIMAX H3</div>
   <div class="bar"><i></i></div>
   <div id="status">正在连接生成引擎…</div>
   <div id="error"></div>
@@ -58,7 +55,7 @@
   const errorBox = document.getElementById("error");
   const fallback = document.getElementById("fallback");
   const offline = document.getElementById("offline");
-  const started = Date.now();
+  let started = Date.now();
   let done = false;
 
   function finish() {
@@ -77,22 +74,50 @@
   }
   fallback.addEventListener("click", () => { location.href = "/"; });
 
+  const READY_TIMEOUT_MS = 120000;
+  let readyTimer = null;
+  function armReadyTimer() {
+    clearInterval(readyTimer);
+    readyTimer = setInterval(() => {
+      if (done) { clearInterval(readyTimer); return; }
+      if (Date.now() - started > READY_TIMEOUT_MS) {
+        clearInterval(readyTimer);
+        fail("导演台界面未能载入。请确认 xiaoneng-director 插件已启用，或直接打开 ComfyUI 查看错误信息。");
+      }
+    }, 500);
+  }
+
+  /**
+   * 导演台顶栏「⟳ 刷新」按钮（等同 Ctrl+F5）请求重载本 iframe：
+   * 重新显示启动画面作为反馈，并带上带时间戳的新地址绕开一切缓存。
+   */
+  function restartFrame(url) {
+    done = false;
+    started = Date.now();
+    splash.classList.remove("hide");
+    document.querySelector(".bar").style.display = "";
+    status.style.display = "";
+    status.textContent = "正在刷新导演台…";
+    errorBox.style.display = "none";
+    fallback.style.display = "none";
+    frame.src = url || "/?xiaoneng_director=1";
+    armReadyTimer();
+  }
+
   window.addEventListener("message", (event) => {
-    if (event?.data?.type === "xiaoneng_director_ready") finish();
+    if (event?.data?.type === "xiaoneng_director_ready") { finish(); return; }
+    if (event?.data?.type === "xiaoneng_director_refresh") {
+      const target = typeof event.data.url === "string" && event.data.url
+        ? event.data.url : "/?xiaoneng_director=1";
+      restartFrame(target);
+    }
   });
   frame.addEventListener("load", () => {
     status.textContent = "正在载入导演台界面…";
     try { frame.contentWindow.focus(); } catch (_) {}
   });
 
-  const READY_TIMEOUT_MS = 120000;
-  const readyTimer = setInterval(() => {
-    if (done) { clearInterval(readyTimer); return; }
-    if (Date.now() - started > READY_TIMEOUT_MS) {
-      clearInterval(readyTimer);
-      fail("导演台界面未能载入。请确认 xiaoneng-director 插件已启用，或直接打开 ComfyUI 查看错误信息。");
-    }
-  }, 500);
+  armReadyTimer();
 
   setInterval(async () => {
     try {

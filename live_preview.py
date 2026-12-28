@@ -473,6 +473,17 @@ def push_stage(
         }
         if engine:
             payload["engine"] = str(engine)
+        # v0.44.16：视频阶段也写入内存状态，WS 缺失时前端可轮询兜底。
+        try:
+            from . import stage_state
+            stage_state.record(
+                str(stage),
+                payload["stage_label"],
+                "stage",
+                f"{int(step)}/{int(step_total)}" if step_total else "",
+            )
+        except Exception:
+            pass
         from server import PromptServer
         srv = PromptServer.instance
         if srv is not None:

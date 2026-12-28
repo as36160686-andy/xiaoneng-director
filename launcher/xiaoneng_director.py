@@ -9,7 +9,8 @@
      铺满全屏的导演台界面，看不到 ComfyUI 的节点画布。
 
 用法：
-  python xiaoneng_director.py              # 启动
+  python xiaoneng_director.py              # 静默启动（无启动画面、无弹窗、无命令行）
+  python xiaoneng_director.py --splash     # 显式显示启动画面（调试/独立使用）
   python xiaoneng_director.py --no-window  # 只拉起后端，不开窗口（调试）
   python xiaoneng_director.py --build-exe  # 打包成 dist/XiaonengDirector.exe
 
@@ -34,7 +35,7 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-APP_TITLE = "小能导演台"
+APP_TITLE = "小能·导演台"
 EXE_NAME = "XiaonengDirector"
 DEFAULT_PORT = 8188
 STARTUP_TIMEOUT_SECONDS = 900  # 首次加载模型/自检可能较慢
@@ -114,9 +115,13 @@ def _split_cmdline(line: str) -> list[str]:
 
 def default_config() -> dict:
     root = find_comfy_root(app_dir())
+    scripts = (root / ".venv" / "Scripts") if root else None
+    py = (scripts / "pythonw.exe") if scripts else None
+    if py is None or not py.is_file():
+        py = (scripts / "python.exe") if scripts else None
     return {
         "comfy_root": str(root) if root else "",
-        "python_exe": str(root / ".venv" / "Scripts" / "python.exe") if root else "",
+        "python_exe": str(py) if py else "",
         "server_args": server_args_from_bat(root) if root else list(DEFAULT_SERVER_ARGS),
         "port": DEFAULT_PORT,
         "browser": "auto",  # auto | edge | chrome | default | 浏览器 exe 完整路径
@@ -150,6 +155,12 @@ def server_alive(port: int) -> bool:
 def start_server(config: dict, log_path: Path) -> subprocess.Popen | None:
     root = Path(config["comfy_root"])
     python_exe = Path(config["python_exe"])
+    # 静默关键：优先用 GUI 子系统的 pythonw.exe，且不使用 DETACHED_PROCESS
+    # （DETACHED_PROCESS 会让内部子进程/库误判无控制台而 AllocConsole，
+    #  在 Windows 11 上弹出 Windows Terminal 黑框）。
+    pythonw = python_exe.with_name("pythonw.exe")
+    if pythonw.is_file():
+        python_exe = pythonw
     if not root.is_dir() or not python_exe.is_file():
         raise FileNotFoundError(
             "未找到 ComfyUI 安装目录。请在启动器同目录的 config.json 中填写 "
@@ -157,18 +168,22 @@ def start_server(config: dict, log_path: Path) -> subprocess.Popen | None:
         )
     log_path.parent.mkdir(parents=True, exist_ok=True)
     log = log_path.open("ab")
-    base_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "DETACHED_PROCESS", 0)
+    base_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startup.wShowWindow = 0  # SW_HIDE
     command = [str(python_exe), "-s", "main.py", *config["server_args"], "--port", str(config["port"])]
     try:
         # Break away from the launcher's job (if any) so the engine outlives whoever started us.
         return subprocess.Popen(
             command, cwd=str(root), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-            creationflags=base_flags | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0), close_fds=True,
+            creationflags=base_flags | getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0),
+            startupinfo=startup, close_fds=True,
         )
     except (PermissionError, OSError):
         return subprocess.Popen(
             command, cwd=str(root), stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-            creationflags=base_flags, close_fds=True,
+            creationflags=base_flags, startupinfo=startup, close_fds=True,
         )
 
 
@@ -213,6 +228,8 @@ def open_window(url: str, mode: str, exe: str | None) -> None:
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            close_fds=True,
         )
     else:
         webbrowser.open(url)
@@ -390,23 +407,25 @@ def _tk_splash(launcher: Launcher) -> None:
 
 
 def _notify(launcher: Launcher, ok: bool) -> None:
+    """静默记录失败：不弹 messagebox，仅写 stderr 与日志文件。"""
     if ok:
         return
-    print(f"[launcher] 启动失败：{launcher.error}", file=sys.stderr)
+    message = f"[launcher] 启动失败：{launcher.error}"
+    print(message, file=sys.stderr, flush=True)
     try:
-        import tkinter as tk
-        from tkinter import messagebox
-
-        hidden = tk.Tk()
-        hidden.withdraw()
-        messagebox.showerror(APP_TITLE, launcher.error or "启动失败")
-    except Exception:
+        log_dir = app_dir() / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        with (log_dir / "launcher-error.log").open("a", encoding="utf-8") as fp:
+            fp.write(time.strftime("[%Y-%m-%d %H:%M:%S] ") + message + "\n")
+    except OSError:
         pass
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=f"{APP_TITLE} 独立启动器")
     parser.add_argument("--config", help="配置文件路径（默认：启动器同目录 config.json）")
+    parser.add_argument("--splash", action="store_true", help="显示启动画面（默认静默，无弹窗/命令行）")
+    parser.add_argument("--silent", action="store_true", help="静默启动（默认行为，兼容参数）")
     parser.add_argument("--no-window", action="store_true", help="只启动生成引擎，不打开窗口")
     parser.add_argument("--build-exe", action="store_true", help="打包为 EXE 后退出")
     args = parser.parse_args(argv)
@@ -417,9 +436,15 @@ def main(argv: list[str] | None = None) -> int:
     config_path = Path(args.config) if args.config else app_dir() / "config.json"
     launcher = Launcher(load_config(config_path))
     if args.no_window:
-        return 0 if launcher.run(open_ui=False) else 1
-    _tk_splash(launcher)
-    return 0
+        ok = launcher.run(open_ui=False)
+        _notify(launcher, ok)
+        return 0 if ok else 1
+    if args.splash:
+        _tk_splash(launcher)
+        return 0
+    ok = launcher.run()
+    _notify(launcher, ok)
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

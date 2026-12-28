@@ -34,4 +34,5 @@ _bak_*/
 *_bak_*
 *.bak_*
 *.bak
+*.bak-*
 _jobs_*.json

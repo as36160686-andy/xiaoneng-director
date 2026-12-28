@@ -20,6 +20,10 @@ log = logging.getLogger(__name__)
 
 STANDALONE_PAGE_PATH = Path(__file__).parent / "standalone" / "app.html"
 STANDALONE_ROUTES = ("/xiaoneng-director", "/xiaoneng-director/app")
+# v0.44.16：独立模式自动载入用 —— 随包导演台工作流（与 DSH 面板插件
+# client.js 拉取的 /xiaoneng-director-workflow 同源）。浏览器新配置里
+# localStorage 没有已存工作流时，独立页据此挂载导演台节点，不再卡在启动画面。
+WORKFLOW_PATH = Path(__file__).parent / "example_workflows" / "0.MiniMax H3导演台.json"
 
 _NO_STORE = {"Cache-Control": "no-store"}
 
@@ -38,12 +42,25 @@ async def standalone_app(_request: web.Request) -> web.Response:
     )
 
 
+async def director_workflow(_request: web.Request) -> web.Response:
+    """Return the bundled director workflow JSON (for standalone auto-mount)."""
+    try:
+        text = WORKFLOW_PATH.read_text(encoding="utf-8")
+    except OSError as exc:
+        return web.Response(text=str(exc), status=404)
+    return web.Response(
+        text=text, content_type="application/json", charset="utf-8", headers=_NO_STORE
+    )
+
+
 def register(routes) -> int:
     """Register the standalone page on ``routes``; returns the number of paths bound."""
     bound = 0
     for path in STANDALONE_ROUTES:
         routes.get(path)(standalone_app)
         bound += 1
+    routes.get("/xiaoneng-director-workflow")(director_workflow)
+    bound += 1
     return bound
 
 

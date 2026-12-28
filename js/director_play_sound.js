@@ -11,10 +11,19 @@ const NODE_TYPE = "MiniMaxH3PlaySound";
 // 提示音节点不再需要独立出现在画布上：导演台（MiniMaxH3TimelinePlanner）
 // 把它作为子图成员自动执行，其 executed 事件带 display_node 指回导演台，
 // 因此按 display_node 归并后的导演台节点同样要触发提示音。
-const PLAY_SOUND_PARENTS = new Set(["MiniMaxH3TimelinePlanner"]);
+const PLAY_SOUND_PARENTS = new Set([
+  "MiniMaxH3TimelinePlanner",
+  "xiaoneng_Qwen2.1",
+  "xiaoneng_Moss",
+  "xiaoneng_VoiceClone",
+  "xiaoneng_VoiceGen",
+  "xiaoneng_FrameInterpUpscale",
+]);
 
 // 音频元素缓存：同一文件复用，避免重复 new Audio 造成的内存抖动。
 const audioCache = new Map();
+// v0.44.11：提示音去抖时间戳（成员派发与归并派发可能各到一次）。
+let lastPlayAt = 0;
 
 function getAudio(url) {
   const key = url.href;
@@ -91,13 +100,24 @@ app.registerExtension({
     if (nodeData?.name !== NODE_TYPE && !PLAY_SOUND_PARENTS.has(nodeData?.name)) return;
 
     const onExecuted = nodeType.prototype.onExecuted;
-    nodeType.prototype.onExecuted = async function () {
+    nodeType.prototype.onExecuted = async function (output) {
       onExecuted?.apply(this, arguments);
 
       // 子图成员（提示音节点）的 executed 事件带 display_node 指回导演台；
       // 事件到达时前端已把输出按 display_node 归并进导演台节点，
       // 因此本函数在导演台节点上同样会被触发，控件值从画布节点读取。
       const { mode: wMode, volume: wVolume, file: wFile } = resolveSoundSettings();
+
+      // v0.44.11 双响根治：导演台节点的 onExecuted 会对「每一个」归并进来的
+      // 输出触发一次（SaveVideo 一次、PlaySound 一次）→ 一次运行响两声。
+      // 只认携带提示音载荷的输出：整合节点 ui 带 sound 键；MiniMaxH3PlaySound
+      // 成员 ui 带空列表 a 键。其余归并输出（video/images/text）一律不响。
+      const out = output && typeof output === "object" ? output : {};
+      const carriesSound = Array.isArray(out.sound) || Array.isArray(out.a);
+      if (!carriesSound) return;
+      // 同一时刻成员派发与归并派发可能各到一次 → 600ms 去抖只响一声。
+      if (Date.now() - lastPlayAt < 600) return;
+      lastPlayAt = Date.now();
 
       // ── “队列结束时播放” 判定 ──
       if (isOnEmptyQueue(wMode)) {

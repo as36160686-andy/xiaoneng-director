@@ -157,6 +157,87 @@ function collectVideos(node) {
     return found;
 }
 
+// ── 预览加载态 / 失败重试遮罩 ────────────────────────────────
+function injectPreviewOverlayStyle() {
+    if (document.getElementById("xnd-vp-style")) return;
+    const style = document.createElement("style");
+    style.id = "xnd-vp-style";
+    style.textContent = `
+        .xnd-vp-overlay { position:absolute; inset:0; display:flex; align-items:center; justify-content:center;
+            background:rgba(8,12,18,.55); color:#dce5f5; font-size:12px; pointer-events:none; z-index:5; }
+        .xnd-vp-overlay[hidden] { display:none; }
+        .xnd-vp-overlay-box { display:flex; align-items:center; gap:8px; padding:6px 12px; border-radius:8px;
+            background:rgba(20,26,36,.88); border:1px solid #3b4558; }
+        .xnd-vp-overlay-spin { width:14px; height:14px; border-radius:50%; border:2px solid #2b3241;
+            border-top-color:#4fe0d8; animation:xnd-vp-rot 1s linear infinite; flex:none; }
+        @keyframes xnd-vp-rot { to { transform:rotate(360deg); } }
+        .xnd-vp-overlay button { pointer-events:auto; height:22px; padding:0 10px; border-radius:6px;
+            border:1px solid #3f5a8a; background:#1d2c47; color:#dce5f5; font:inherit; font-size:11px; cursor:pointer; }
+        .xnd-vp-overlay button:hover { background:#27395c; border-color:#5579b3; }
+    `;
+    document.head.appendChild(style);
+}
+
+/** state: "hidden" | "loading" | "error"；遮罩盖在视频父容器上，不拦截鼠标（重试按钮除外） */
+export function setVideoOverlay(v, state) {
+    // 独立工作台的成片 <video> 不经过 setupDirectorPreview，这里自行补状态
+    const st = v.__dirVideoPreview || (v.__dirVideoPreview = { src: "", autoplay: null });
+    if (!st) return;
+    if (state !== "hidden" && !st.overlay) {
+        const parent = v.parentElement;
+        if (!parent) return;
+        try {
+            const pos = getComputedStyle(parent).position;
+            if (!pos || pos === "static") parent.style.position = "relative";
+        } catch (_) { /* ignore */ }
+        const ov = document.createElement("div");
+        ov.className = "xnd-vp-overlay";
+        ov.hidden = true;
+        ov.innerHTML = '<div class="xnd-vp-overlay-box"><span class="xnd-vp-overlay-spin"></span><span data-role="msg"></span><button type="button" data-role="retry" hidden>重试</button></div>';
+        ov.querySelector('[data-role="retry"]').addEventListener("click", (e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            st.failed = false;
+            setVideoOverlay(v, "loading");
+            try { v.load(); } catch (_) { /* ignore */ }
+        });
+        parent.appendChild(ov);
+        st.overlay = ov;
+    }
+    const ov = st.overlay;
+    if (!ov) return;
+    if (state === "loading" && v.readyState >= 3) { ov.hidden = true; return; }
+    if (state === "hidden") { ov.hidden = true; return; }
+    ov.hidden = false;
+    ov.querySelector('[data-role="msg"]').textContent = state === "error" ? "预览加载失败" : "预览加载中…";
+    ov.querySelector('[data-role="retry"]').hidden = state !== "error";
+    ov.querySelector(".xnd-vp-overlay-spin").style.display = state === "error" ? "none" : "";
+}
+
+/** 给视频元素挂加载/错误事件（只挂一次） */
+export function hookVideoOverlayEvents(v) {
+    const st = v.__dirVideoPreview || (v.__dirVideoPreview = { src: "", autoplay: null });
+    if (st.overlayHooked) return;
+    st.overlayHooked = true;
+    injectPreviewOverlayStyle();
+    v.addEventListener("loadstart", () => {
+        st.failed = false;
+        if (v.currentSrc || v.src) setVideoOverlay(v, "loading");
+    });
+    v.addEventListener("waiting", () => {
+        if (!st.failed && v.readyState < 3) setVideoOverlay(v, "loading");
+    });
+    v.addEventListener("canplay", () => setVideoOverlay(v, "hidden"));
+    v.addEventListener("playing", () => setVideoOverlay(v, "hidden"));
+    v.addEventListener("error", () => {
+        // 只有确实有源地址才报「加载失败」；空 src 不算
+        if (v.currentSrc || v.src) {
+            st.failed = true;
+            setVideoOverlay(v, "error");
+        }
+    });
+}
+
 function previewWidget(node) {
     return (node.widgets || []).find(
         (x) => x && (x.name === "video-preview" || x.name === "videopreview"),
@@ -564,11 +645,14 @@ export function setupDirectorPreview(node) {
                     v.addEventListener("mouseenter", () => { v.muted = false; });
                     v.addEventListener("mouseleave", () => { v.muted = true; });
                 }
+                hookVideoOverlayEvents(v);
                 const src = v.currentSrc || v.src || "";
                 if (src && src !== st.src) {
                     st.src = src;
                     st.autoplay = autoplay;
+                    st.failed = false;
                     v.muted = true;
+                    setVideoOverlay(v, "loading");
                     if (autoplay) tryPlay(v);
                 } else if (st.autoplay !== autoplay) {
                     st.autoplay = autoplay;

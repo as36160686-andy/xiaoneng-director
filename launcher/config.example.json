@@ -1,0 +1,13 @@
+{
+  "comfy_root": "",
+  "python_exe": "",
+  "server_args": [
+    "--enable-manager",
+    "--lowvram",
+    "--reserve-vram", "0.2",
+    "--vram-headroom", "0.1"
+  ],
+  "port": 8188,
+  "browser": "auto",
+  "startup_timeout": 900
+}

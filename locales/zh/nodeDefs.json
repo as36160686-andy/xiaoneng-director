@@ -64,7 +64,7 @@
     }
   },
   "MiniMaxH3TimelineDirector": {
-    "display_name": "Xiaoneng 导演台",
+    "display_name": "小能·导演台",
     "description": "将素材规划台与规划编码器合并的兼容节点。",
     "inputs": {
       "clip": {

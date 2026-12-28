@@ -49,7 +49,12 @@ def check_standalone_page() -> int:
 
 
 def check_launcher() -> int:
-    module = _load("xnd_launcher_test", PLUGIN / "standalone" / "launcher" / "xiaoneng_director.py")
+    launcher = PLUGIN / "standalone" / "launcher" / "xiaoneng_director.py"
+    if not launcher.is_file():
+        # 启动器已作为独立项目迁出插件目录（E:\本地部署AI\小能导演台），此处不再校验。
+        print("[skip] launcher 已迁出插件目录，跳过启动器检查")
+        return 0
+    module = _load("xnd_launcher_test", launcher)
     config = module.default_config()
     root = Path(config["comfy_root"]) if config["comfy_root"] else None
     assert root is not None and (root / "main.py").is_file(), config
