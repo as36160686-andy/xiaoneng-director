@@ -4,6 +4,12 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This project is released under GPL-3.0.
 
+## [0.44.19] - 2026-12-28
+
+### Added
+
+- **随包短剧创作技能 `skills/xiaoneng-duanju/`**（v1.6.64，MIT）：把「剧本/小说 → 八产物提示词包 → 单文件 HTML 看板」的上游创作层收进仓库，与本插件的 Agent API 形成完整链路——`director_agent_api.py` 本就按名扫描 `~/.dsh/skills/xiaoneng-duanju`（前置锁提问、看板协议均引用该技能），此前下游用户只装插件时这些指令空转。安装方式：复制到 `~/.dsh/skills/` 或设 `XIAONENG_DUANJU_SKILL` 环境变量；不用 DSH 的用户可直接阅读规则投喂任意 LLM。仓库副本为发布快照（27 文件 / 0.6MB），README 安装节已加说明。
+
 ## [0.44.18] - 2026-12-28
 
 ### Added

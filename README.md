@@ -145,6 +145,10 @@ git clone https://github.com/as36160686-andy/xiaoneng-director.git
 
 **要求**：支持原生 MiniMax H3 节点的新版 ComfyUI（用 Guide 时还需 `MiniMaxH3AddGuide`）；MiniMax H3 Ref2VA 模型 + CLIP + 视频 VAE + 音频 VAE；Python 3.10+；用于低清预览代理的 `imageio-ffmpeg`。无额外 pip 依赖（PyAV / Pillow / NumPy / PyTorch / torchaudio / aiohttp / imageio-ffmpeg 由兼容的 ComfyUI 提供）；清晰的高清实时监看需可选放置 `models/vae_approx/taeh3.safetensors`（约 22.7MB，缺失时自动降级为 Latent2RGB 色块预览）。
 
+### 随包技能 xiaoneng-duanju（可选）
+
+仓库自带短剧创作技能 `skills/xiaoneng-duanju/`（MIT 许可，v1.6.64）：剧本/小说 → 八产物提示词包（故事梗概、剧本、分镜脚本、三套资产图提示词、音色参考、H3 Ref2VA 视频提示词），最终交付单文件离线 HTML 看板——正是本插件 Agent API 的上游创作层（`director_agent_api.py` 的前置锁提问与看板协议按名引用它）。安装：把该目录复制到 `~/.dsh/skills/`，或设环境变量 `XIAONENG_DUANJU_SKILL` 指向它；不用 DSH 的用户也可直接阅读其中规则投喂任意 LLM。仓库内副本为发布快照，版本号见 `SKILL.md` frontmatter。
+
 ---
 
 ## 基本使用
