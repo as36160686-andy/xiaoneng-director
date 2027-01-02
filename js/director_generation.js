@@ -2472,10 +2472,14 @@ export function installGenerationModes({ shell, getDirectorUI }) {
         setStatus(t("一键生成 ", "Batch ") + (i + 1) + "/" + list.length + "：" + item.name);
         await applyPresetEntry(item, null, { type, mode });
         const beforeKeys = new Set(results.map(fileKey));
-        await runGeneration({ type, mode });
+        const got = await runGeneration({ type, mode });
         if (batchAbort) break; // 顶栏停止 → 整批中止，剩余条目不再提交
         setBatch(true, i + 1, list.length);
-        const added = results.filter((r) => !beforeKeys.has(fileKey(r)));
+        // v0.44.30：视频生成成片完成时实时进了「素材视频」并从生成结果摘除
+        // （pushSourceVideo），批次记录改用 runGeneration 返回的新产物，
+        // 否则成片会被误记成 0 个结果、一键导入对不上看板顺序。
+        const added = (Array.isArray(got) && got.length ? got : results)
+          .filter((r) => !beforeKeys.has(fileKey(r)));
         batchResults.push({ name: item.name, mode, type, entries: added });
       }
       const okCount = batchResults.filter((b) => b.entries.length > 0).length;
@@ -2811,6 +2815,14 @@ export function installGenerationModes({ shell, getDirectorUI }) {
             if (outputs.length) {
               if (mode === "enhance") markEnhanceOutputs(outputs);
               const added = pushResults(outputs);
+              // v0.44.30：视频生成成片实时进「素材视频」（插帧放大素材加载区）。
+              // 此前只在切模块/手动刷新/开项目时由 refreshResults 按 /history 来源
+              // 补挂归类，生成完成当场不进栏，用户以为断链。
+              if (mode === "video") {
+                for (const entry of outputs) {
+                  if (entry.kind === "video") pushSourceVideo(entry);
+                }
+              }
               // 轮询兜底：镜像完成态到日志面板（WS 事件缺失时也不留空白）。
               imgFinishStage();
               imgLogAppend("完成", t("生成完成，新增 ", "Done, added ") + added + t(" 个结果", " outputs"), "done");
@@ -2818,7 +2830,7 @@ export function installGenerationModes({ shell, getDirectorUI }) {
               setStatus(added
                 ? t("生成完成，新增 ", "Done, added ") + added + t(" 个结果，点击即可导入素材", " outputs — click to import")
                 : t("生成完成，结果已在列表中，点击即可导入素材", "Done — output already listed, click to import"), "ok");
-              return;
+              return outputs;
             }
           }
           // 任务消失检测：history 里没有、队列里也没有 → 已被"停止"从队列删除
@@ -3016,6 +3028,32 @@ export function installGenerationModes({ shell, getDirectorUI }) {
   // 首次启动后台静默拉一次历史结果，切到故事看板（默认首页）
   refreshResults();
   setMode(activeMode);
+
+  // v0.44.30：独立工作台（iframe 覆盖层）生成成片时，它的成片轮询会把成片写进
+  // localStorage（xnd.gen.sourceVideos.v1）；本页只在打开/切模块时读一次，
+  // 内存列表不会更新 → 用户以为「生成的视频没进插帧放大素材加载区」。
+  // 补 storage 事件同步：别的上下文写入时，把新增素材视频并入本页列表并重绘。
+  window.addEventListener("storage", (e) => {
+    if (e.key && e.key !== STATE_KEYS.sourceVideos && e.key !== STATE_KEYS.finalVideos) return;
+    try {
+      const incoming = readJSON(STATE_KEYS.sourceVideos, []) || [];
+      let changed = false;
+      for (const entry of incoming) {
+        if (!entry?.filename) continue;
+        if (sourceVideos.some((v) => fileKey(v) === fileKey(entry))) continue;
+        sourceVideos.unshift({
+          filename: String(entry.filename),
+          subfolder: String(entry.subfolder || ""),
+          type: String(entry.type || "output"),
+          kind: "video",
+        });
+        changed = true;
+      }
+      if (sourceVideos.length > 40) sourceVideos.length = 40;
+      finalVideoKeys = new Set(readJSON(STATE_KEYS.finalVideos, []) || []);
+      if (changed) renderSourceGallery();
+    } catch (_) { /* 同步失败不阻塞本页 */ }
+  });
 
   /** 顶栏「▶ 运行」委派入口：本模块可运行 / 可停止 / 是否在跑 */
   generationController = {

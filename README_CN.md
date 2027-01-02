@@ -99,7 +99,7 @@
 - **Tela 加速 patch 白名单（v0.10.3）**：即便浏览器仍提交缓存的旧工作流（加速子图未 Bypass），Tela 资格检查也会精确放行 TeaCache / BlockSparse / SageAttention 三类已知 patch，不再因此回退 ComfyUI——这些 patch 由 C++ DLL 渲染时不会执行。未知 patch 仍拒绝；如需恢复严格模式，设置环境变量 `TIMELINE_DIRECTOR_TELA_STRICT_ACCEL=1`。
 - **显存规划与安装启用（已适配 Tela `v0.5.22`）**：
   - **Windows x64 预编译包（推荐，开箱即用）**：从 Tela 官方 GitHub Release 下载 `tela-director-windows-x86_64-cu13.zip`（基于 Tela `v0.5.22`，支持 RTX 30/40/50 系及 A100/H100，`sm_80/86/89/90/120`，适配 PyTorch `cu130` 或 CUDA 13 Toolkit；启用 CUDA Graph、PDL、Windows WDDM 显存保护与未裁剪 Comfy-Org 底模支持），直接解压到插件根目录 `ComfyUI/custom_nodes/xiaoneng-director/`（使 `tela_runtime/director/tela.dll` 就位；同时向后兼容旧版 `h3.dll`），重启 ComfyUI 即自动生效。
-  - **自行编译 / Linux**：可基于上游 [sfumato-ai/tela](https://github.com/sfumato-ai/tela) `v0.5.22` 应用本仓库 [tela_handoff.patch](tela_handoff.patch) 编译 `tela.dll` / `libtela.so`，放入 `tela_runtime/director/` 或通过环境变量 `TIMELINE_DIRECTOR_TELA_LIB` 指定完整路径。
+  - **自行编译 / Linux**：运行时库的源码与构建说明见上游 [sfumato-ai/tela](https://github.com/sfumato-ai/tela) 发布页；编译产物 `tela.dll` / `libtela.so` 放入 `tela_runtime/director/`，或通过环境变量 `TIMELINE_DIRECTOR_TELA_LIB` 指定完整路径。大二进制不入库；未检测到兼容运行时库时自动回退到 ComfyUI 原生采样。
   - 默认自动根据当前剩余显存规划常驻 DiT block 数量与流式换页；如需手动设定显存上限，可在启动 ComfyUI 前设置 `TELA_VRAM_BUDGET`（例如 `16gb`、`12gb`）。
   - 如需临时关闭 Tela 做原生对比，可设置 `TIMELINE_DIRECTOR_DISABLE_TELA=1`。
 
@@ -301,7 +301,7 @@ Drift-Control AV 基于 GPL-3.0 项目
 
 - 上游 / 参考项目：[Songssx/ComfyUI-MiniMaxH3-TimelineDirector](https://github.com/Songssx/ComfyUI-MiniMaxH3-TimelineDirector) 与 [AIMixer/ComfyUI_MiniMaxH3_Director](https://github.com/AIMixer/ComfyUI_MiniMaxH3_Director)。本仓库是在前者基础上的本地改造分支，重点在选段运行语义、音画同步与可观测性；时间线分段管理、按槽素材合并与拖拽排序语义参考了后者（AI 搅拌手）。
 - 特别感谢 [facok/comfyui-SelfLift](https://github.com/facok/comfyui-SelfLift) 提供的 SelfLift 渐进分辨率二采技术。本插件在其思路和实现基础上针对 MiniMax H3 AV Latent、原生音频 mask/sigma、低清/高清长视频续接及接缝处理进行了深度适配，并将运行模块内置到插件中。
-- 感谢 [sfumato-ai/tela](https://github.com/sfumato-ai/tela) 提供的 MiniMax H3 高性能推理引擎；本插件通过 [tela_handoff.patch](tela_handoff.patch) 扩展了阶段边界交接与动态前缀遮罩接口，实现与 SelfLift 二采及 Drift-Control 分段续接的无缝融合。
+- 感谢 [sfumato-ai/tela](https://github.com/sfumato-ai/tela) 提供的 MiniMax H3 高性能推理引擎；本插件在其运行时接口上适配了阶段边界交接与动态前缀遮罩，实现与 SelfLift 二采及 Drift-Control 分段续接的无缝融合（旧版随仓库分发的 `tela_handoff.patch` 已移除）。
 - MiniMax H3 学习型 Latent Upscaler 的结构兼容参考了 [LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler](https://github.com/LBH-123-AI/Comfyui_Minimax_h3_latent_Upscaler)。
 - 本项目的 Omni 提示词桥及提示词工作流参考并适配了 [pytraveler/MiniMax-H3-Prompt-Rewriter-ComfyUI](https://github.com/pytraveler/MiniMax-H3-Prompt-Rewriter-ComfyUI)。
 - MiniMax H3 提示词结构与模型使用方式请参考 [MiniMax-AI/MiniMax-H3](https://github.com/MiniMax-AI/MiniMax-H3)。
