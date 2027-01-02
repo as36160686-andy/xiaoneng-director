@@ -6,6 +6,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 
 ## [Unreleased]
 
+## [0.44.29] - 2027-01-02
+
+### Changed
+
+- **H3 英文唯一投喂，中文对照仅作参考**：故事看板升级为六标签、`t5 H3 中英对照（左英 · 右中）` 同页逐段并排（skill v1.7.1 直出 `D.H3_EN`，导出与导演包只读取左栏英文）；`js/director_storyboard.js` 同步支持六标签并排新看板（读 `.card.h3-en`）、七标签英文看板（读 `t6`）与旧八标签看板（读 `t8`），一律只导出英文；删除旧六标签纯中文看板导出时的「中文回退/后期编译」路径与 `t8` 空标签注入，缺英文投喂时抛出 `当前故事看板缺少由 xiaoneng-duanju skill 直接生成的英文投喂版，请用该技能重新生成故事看板`；`nodeHost`/`customizeOldBoard` 不再改写旧看板提示词。
+- **段间承接指令按提示词语言注入**：`minimax_h3_finite_segments.py` 的 `_inject_continuity_instruction` 按提示词（剔除 `<d>` 后）中文字符数选择中文或英文注入，避免英文 H3 提示词里混入中文指令造成词根冲突。
+- **配套 skill `skills/xiaoneng-duanju` 升至 v1.7.1**：`scripts/build.py` 输出 05 中文对照（质检用）+ 06 英文投喂（`H3_EN` 直出逐字导出），`build_board.py` 输出六标签 t0..t5、t5 左英右中并排并只导出英文；`validate.py` 新增 `check_h3_en` 硬门（英文六段齐全、06 与看板英文逐字同步、`<d>` 台词与中文版逐字一致、`<d>` 外零汉字、禁后期编译/骨架），README/SKILL/版本对齐；同步词根清洗第⑨类、D26b、i2va 首帧/尾帧跨语言规则。
+
+### Added
+
+- **H3 参考素材按引用精简**：`minimax_h3_timeline_director.py` 的 `_prune_unreferenced_reference_assets` 只编码最终提示词实际引用的 `<Picture N>` / `<audio N>`，未被引用的图片与独立音频不再进入编码器（锁定原声轨始终保留）；编码与占位符本地化使用同一精简后时间线，避免序号漂移与串脸/串声；新增 `tests/h3_reference_pruning.test.py`。
+- **剪辑转场延迟**：`director_edit_api.py` / `js/director_edit.js` 转场条目支持 `{name,d,delay}`，`delay` 秒内前段画面定格（`tpad clone`）并保持静音（`apad`）后再转场，前端同步时间轴/导出；兼容旧字符串与 `{name,d}` 格式。
+- **电影滤镜预设**：新增港风、邵氏、王家卫、老胶片、青橙、黑白、赛博、日系清新、西部、悬疑、梦境滤镜（前端预设与后端 ffmpeg `eq/colorbalance/colorchannelmixer/vignette` 表达式一一对应）。
+- **自动字幕 VAD 回退**：Silero VAD 将非静音音频（RMS > 0.005）整段过滤为 0 条字幕时自动关闭 VAD 重试一次，避免「自动字幕不可用」；仅在用户传入 API 配置时做语言不一致自动重译，默认本地 Whisper 路径不再误触发外部调用。
+- **模板 H3 段长对齐**：`js/director_generation.js` 模板时长按 `5 + 17×n` 帧对齐，与后端 `_aligned_h3_length` 一致；同镜内叠加的闭口/静默/定格结构锁去重。
+
+### Fixed
+
+- **转场延迟时间轴**：`director_edit_api.py` 输出时间轴/导出中，转场延迟将前段结束时间与后续累计时间正确计入；`js/director_edit.js` 轨道与预览同步延迟。
+- **无台词段人声参考误驱动（乱说话）**：无 `<d>` 台词的段不声明/不编码参考音频；说话人显式音色绑定并紧贴 `<d>`；`_h3_hygiene` 与 JS 兼容层保留 `（人声 …）` 绑定，不被当裸名括注剥离。
+- **烧录字幕词根**：中英并排英文直出消除中文工程词根混排；保留的兼容层仅对旧中文看板做规则规范化并剥离否定词根，不删除说话人/闭口/定格锁。
+
 ## [0.44.28] - 2027-01-02
 
 ### Removed

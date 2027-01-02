@@ -409,7 +409,7 @@ for i, s in enumerate(SHOTS, 1):
 
 # ---------- 06 H3 英文投喂正文（skill 直接撰写，单一真相源；不经导演台后期编译）----------
 # ★ 调用 xiaoneng-duanju skill 的 AI 在写故事/分镜时直接按最终 SHOTS 的 s['code'] 逐镜撰写英文正文，
-#   填入本字典；build.py::build_h3_en() 与 build_board.py::t6 逐字输出本字典，不做任何骨架/编译/改写。
+#   填入本字典；build.py::build_h3_en() 与 build_board.py 看板 t5 并排左栏 .card.h3-en 逐字输出本字典，不做任何骨架/编译/改写。
 #   缺镜号 → build.py 抛 ValueError，validate.py 对应门 FAIL 并点名缺号。
 # 契约：键 = 最终镜号 code（严格合并后的 s['code']，如 "E1-S01"）；
 #       值 = 六段字典（键固定、顺序固定，段间空行由 build.py 渲染，勿在值内重复写段名）：

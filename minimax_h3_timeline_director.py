@@ -1194,7 +1194,11 @@ def _pick_gap_guides(clips: list[dict[str, Any]], selection_start: float, select
     right = [c for c in ordered if _float(c.get("start")) >= selection_end - epsilon]
     if right:
         clip = min(right, key=lambda c: _float(c.get("start")))
-        result.append((clip, _float(clip.get("start")), -1, "gap-end"))
+        # 不要同时打 gap-start(frame 0) 与 gap-end(frame -1) 两个单帧硬 guide：
+        # 两端来自不同镜头/站位时会互相打架，在接缝处出现单帧融脸或错位画面。
+        # 已有左端锚点时只保留左端，保证由前段潜变量自然延续。
+        if not result:
+            result.append((clip, _float(clip.get("start")), -1, "gap-end"))
     return result
 
 
@@ -1891,6 +1895,62 @@ def _localize_prompt_references(prompt: str, timeline: dict[str, Any]) -> str:
     return _H3_PROMPT_REFERENCE_RE.sub(replace, prompt)
 
 
+def _prune_unreferenced_reference_assets(
+    timeline: dict[str, Any], prompt: str
+) -> tuple[dict[str, Any], list[str]]:
+    """Drop reference assets the final prompt never addresses.
+
+    Material bins are board-wide and segment selection only overlays the slots
+    it explicitly picks (see ``_merge_indexed_segment_assets``), so every
+    remaining bin asset used to be encoded as an H3 reference even when the
+    prompt never mentioned its ``<Picture N>`` / ``<audio N>`` label.  Those
+    unaddressed references still reach the encoder and can bleed another
+    character's face, clothes or voice into the shot.  Keep only the pictures
+    and standalone audios the prompt actually references; locked soundtracks
+    are target AV content and always stay.  When the prompt carries no label
+    of a media kind, that kind is left untouched (legacy prompts that never
+    addressed reference media).
+    """
+    if not isinstance(timeline, dict) or not isinstance(prompt, str):
+        return timeline, []
+    referenced_pictures: set[int] = set()
+    referenced_audios: set[int] = set()
+    for match in _H3_PROMPT_REFERENCE_RE.finditer(prompt):
+        number = int(match.group(2))
+        if match.group(1).lower() == "picture":
+            referenced_pictures.add(number)
+        else:
+            referenced_audios.add(number)
+    pruned = dict(timeline)
+    dropped: list[str] = []
+    images = timeline.get("images")
+    if referenced_pictures and isinstance(images, list):
+        kept_images = []
+        for asset in images:
+            if (
+                isinstance(asset, dict) and asset.get("file")
+                and _asset_global_index(asset) not in referenced_pictures
+            ):
+                dropped.append(f"picture:{asset.get('name') or asset.get('file')}")
+                continue
+            kept_images.append(asset)
+        pruned["images"] = kept_images
+    audio_items = timeline.get("audios")
+    if referenced_audios and isinstance(audio_items, list):
+        kept_audios = []
+        for asset in audio_items:
+            if (
+                isinstance(asset, dict) and asset.get("file")
+                and _audio_mode(asset) != "locked"
+                and _asset_global_index(asset) not in referenced_audios
+            ):
+                dropped.append(f"audio:{asset.get('name') or asset.get('file')}")
+                continue
+            kept_audios.append(asset)
+        pruned["audios"] = kept_audios
+    return pruned, dropped
+
+
 def _encode_timeline_plan(
     plan: dict[str, Any], clip, vae, audio_vae, prompt: str, ref_image_size: str
 ) -> tuple[Any, Any, dict[str, Any], dict[str, Any]]:
@@ -1898,29 +1958,41 @@ def _encode_timeline_plan(
     timeline = plan["timeline"]
     target_width, target_height = int(plan["width"]), int(plan["height"])
     length = int(plan["length"])
+    # Side audio outputs describe the whole timeline and stay prompt-independent.
+    video_audio_output = _timeline_video_audio(timeline)
+    standalone_audio_output = _standalone_audio_track(timeline)
+    direct_prompt = prompt if isinstance(prompt, str) else ""
+    # Encode only the reference media the final prompt actually addresses, and
+    # localize labels against that same pruned timeline so ordinals cannot drift.
+    reference_timeline, dropped_references = _prune_unreferenced_reference_assets(
+        timeline, direct_prompt
+    )
+    if dropped_references:
+        log.warning(
+            "H3 reference pruning: the final prompt does not address %s; "
+            "skipped encoding them for this shot.",
+            ", ".join(dropped_references),
+        )
     ref_images, ref_videos, ref_video_audios, ref_audios, guides = _build_references(
-        timeline, target_width, target_height, length
+        reference_timeline, target_width, target_height, length
     )
     if not (ref_images or ref_videos or ref_audios or guides):
         log.info(
             "No reference materials in the timeline plan; encoding MiniMax H3 as pure text-to-video."
         )
-    video_audio_output = _timeline_video_audio(timeline)
-    standalone_audio_output = _standalone_audio_track(timeline)
     log.info(
         "Encoding planned H3 refs at %dx%d: %d images, %d videos, %d paired audios, %d standalone audios, %d native guides; %d output frames",
         target_width, target_height, len(ref_images), len(ref_videos),
         len(ref_video_audios), len(ref_audios), len(guides), length,
     )
     # Direct English feed authored by the xiaoneng-duanju skill: no post-compile.
-    direct_prompt = prompt if isinstance(prompt, str) else ""
     _without_dialogue = re.sub(r"<d>.*?</d>", "", direct_prompt, flags=re.S)
     if re.search(r"[\u4e00-\u9fff]", _without_dialogue):
         log.warning(
             "H3 prompt has Chinese outside <d>: legacy board? regenerate via "
             "xiaoneng-duanju skill to author English feed directly (no post-compile)."
         )
-    localized_prompt = _localize_prompt_references(direct_prompt, timeline)
+    localized_prompt = _localize_prompt_references(direct_prompt, reference_timeline)
     log.info("H3 encode prompt (direct English, no post-compile): source=%r localized=%r",
              direct_prompt[:120], localized_prompt[:160])
     conditioning, latent = _execute_h3_independent_first(

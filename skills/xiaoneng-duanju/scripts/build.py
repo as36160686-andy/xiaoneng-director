@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """通用产物生成器 — 读项目 _构建/data.py，产出：
-00故事梗概 / 01剧本 / 02分镜脚本 / 03资产图提示词（Qwen Image 2.1）/ 04音色参考提示词 / 05_H3中文对照 / 06_H3英文投喂 + 逐镜投喂/*.txt
-流程：故事梗概（创作初衷锚点）→ 剧本（开场钩子模式可选：旁白/入戏/无）→ 分镜脚本 → 资产图提示词 → 音色参考提示词 → H3 中文对照 + H3 英文投喂（导出视频生成用英文版，<d> 台词逐字保中文）。
+00故事梗概 / 01剧本 / 02分镜脚本 / 03资产图提示词（Qwen Image 2.1）/ 04音色参考提示词 / 05_H3中文对照（仅供阅读质检）/ 06_H3英文投喂（导出视频生成用）+ 逐镜投喂/*.txt（中文对照副本）
+流程：故事梗概（创作初衷锚点）→ 剧本（开场钩子模式可选：旁白/入戏/无）→ 分镜脚本 → 资产图提示词 → 音色参考提示词 → H3 中文对照（参考）+ H3 英文投喂（导出视频生成只用英文版，<d> 台词逐字保中文）。
 
 用法：把本文件与 assets/project_template/ 三个数据文件一起放到项目 _构建/，
       cd _构建 && python build.py
@@ -891,9 +891,17 @@ def h3_prompt(s):
         # 把 detailed_description 的描述文字当台词念 → 「乱说话」。
         _frames_g, _sec_g, _tc_g, _fps_g, _audio_g, _margin_g, _repro_g = _guide_cfg()
         _acc = _repro_g if (shot_guide(s) and not _first_frame_mode()) else 0.0
+        _first_line_idx = next((i for i, _sh in enumerate(_shots) if _sh.get('line')), None)
         _blocks = []
         for k, sh in enumerate(_shots, 1):
-            _blocks.append(_shot_block(sh, k, _acc, k == 1, k == len(_shots)))
+            _blk = _shot_block(sh, k, _acc, k == 1, k == len(_shots))
+            # v1.6.67 静默开场门：首个台词镜之前的所有无台词 shot 必须显式声明
+            # 「人声静默 起 至 止，画面安静」，否则 H3 只认后面的 <d> 与发声时间窗，
+            # 会从 t=0 起驱动口型 → 无台词分镜乱说话（实测《异乡除夕》E1-S03 Shot 1）。
+            if _first_line_idx is not None and k - 1 < _first_line_idx and not sh.get('line'):
+                _sil_end = _acc + float(sh.get('dur') or s['dur'])
+                _blk += f" 人声静默 {_tc(_acc)} 至 {_tc(_sil_end)}，画面安静。"
+            _blocks.append(_blk)
             _acc += float(sh.get('dur') or s['dur'])
         # v1.6.60 多 shot 段尾注铁律：所有段级尾注（背景句/收势/字幕抑制/静默声明）
         # 必须插在末 shot 的 <d> 之前（有台词）或闭口锁之前（无台词），让台词/闭口锁殿后
@@ -1048,7 +1056,7 @@ def _h3_hygiene(p):
 
 
 def build_h3():
-    L = [f"# 《{D.TITLE}》H3 中文对照 · 资产图参考生视频", "",
+    L = [f"# 《{D.TITLE}》H3 中文对照 · 仅供阅读与质检（投喂请用 06 H3 英文投喂）", "",
          f"> 共 {len(D.SHOTS)} 条，每镜一条、每段时长取该段 dur（4–{_SEG_CAP}s，分辨率 {_RES_MP}MP 档上限，按剧情动态）；占位符用**全片统一的资产图全局号**（<Subject 11>/<Picture 11> 就是图11），不再每镜从 1 重排。导演台公共参数池挂 21 张资产图，每镜执行时自动只取该镜引用的 <=9 张并压缩成 H3 位置编号。", "",
          f"> **参考音频同样全局编号**：`<audio N>` 的 N=音色资产号+1（旁白=1、角色1=2…，与 <Audio N> 对齐），全片一致、不再按定义行顺序重排；导演台公共参数池挂全部音频槽，每镜执行时只取该镜引用的 <=3 段压缩成 <Audio 1..j>。", "",
           "> 六段式与看板「05 H3 中文对照」一致：subject_definitions / summary / "
@@ -1116,6 +1124,7 @@ def build_h3():
         if f.endswith('.txt'):
             os.remove(os.path.join(d, f))
     for s in D.SHOTS:
+        # 逐镜投喂目录沿用 skill 约定存 05 中文对照（供人核对）；实际投喂看板导出/导演包走 06 英文原文
         io.open(os.path.join(d, f"{s['code']}.txt"), 'w', encoding='utf-8').write(h3_prompt(s) + "\n")
     return p
 

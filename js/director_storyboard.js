@@ -6,9 +6,10 @@
 // v0.46.0 起移除看板下拉选择器——批量管理（打开/删除/导入孤儿看板）在
 // 项目管理弹窗里完成（见 director_project.js）。
 // 看板区域在 iframe 内隐藏 Moss/H3Image 资产图标签、只保留 Qwen 2.1 来源的「资产图提示词」，
-// 并新增「H3 英文投喂」标签（中文版保留作对照/质检）。导出按钮由父页面以同源 DOM
-// 方式注入，H3 导出一律逐字读取 xiaoneng-duanju skill 生成时直出的英文投喂卡片
-// （不做后期编译、不回退中文卡片或任何本地兜底），<d> 台词逐字保留中文、占位符全局号不变。
+// H3 导出一律逐字读取 xiaoneng-duanju skill 直出的英文投喂（左英右中并排看板 t5
+// 的 .card.h3-en，或七标签看板 t6），中文对照仅作展示不导出（英文原文、<d> 内保留中文对白）。
+// 旧六标签纯中文看板不再回退导出中文，直接提示用新版 skill 重新生成故事看板。
+// 导出按钮由父页面以同源 DOM 方式注入，不做后期编译、不回退任何本地骨架，占位符全局号不变。
 const STYLE_ID = "xnd-story-style";
 const PANEL_ID = "xnd-story-panel";
 const SELECTED_KEY = "xnd.storyboard.selected.v1";
@@ -154,7 +155,7 @@ export function installStoryboardPanel({ shell, onExport }) {
     tip.textContent = kind === "voice"
       ? t("按顺序导出到 音频生成 → 自定义音色；每个音色一个提示词框", "Export in order to Audio → Voice Gen")
       : kind === "h3"
-        ? t("按顺序导出英文投喂版到 视频生成 → 分段提示词（含每段时长）；<d> 对白保中文，中文版留在看板对照", "Export English H3 feed in order to Video generation segment prompts (with per-segment duration); <d> dialogue stays verbatim Chinese, Chinese version kept for QC")
+        ? t("只导出 H3 英文投喂（中文对照仅作参考，不导出）到 视频生成 → 分段提示词（含每段时长）", "Export English H3 feed only (Chinese reference excluded) into Video generation segment prompts")
         : t("按顺序导出到 图像生成 → 资产图提示词（Qwen2.1）；每个资产一个提示词框", "Export in order to Image generation → Asset image prompts (Qwen2.1)");
     bar.appendChild(btn);
     bar.appendChild(tip);
@@ -176,7 +177,7 @@ export function installStoryboardPanel({ shell, onExport }) {
       if (ok) {
         setStatus(t(`已导出 ${items.length} 条提示词`, `Exported ${items.length} prompts`), "ok");
         tip.textContent = kind === "h3"
-          ? t(`已导出 ${items.length} 条英文投喂到视频生成分段提示词`, `Exported ${items.length} English prompts to video segments`)
+          ? t(`已导出 ${items.length} 条英文投喂到视频生成分段提示词（中文参考未导出）`, `Exported ${items.length} English prompts to video segments (Chinese reference excluded)`)
           : t(`已导出 ${items.length} 条，点击右上「图像生成 / 音频生成」查看`, `Exported ${items.length} prompts`);
       } else {
         setStatus(t("导出失败：生成模块尚未就绪", "Export failed: generation module not ready"), "err");
@@ -186,22 +187,31 @@ export function installStoryboardPanel({ shell, onExport }) {
   }
 
   /**
-   * 识别看板版式：新七标签 t0..t6（资产图/音色/H3中文对照/H3英文投喂）与旧八标签 t0..t7。
+   * 识别看板版式：
+   * - new6pair：左英右中并排六标签（t3 资产图 / t4 音色 / t5 并排对照；只导出 .card.h3-en）
+   * - new7：七标签（t5 中文参考 / t6 英文投喂；只导出 t6）
+   * - old8：旧八标签（t5 资产图 / t6 音色 / t7 中文参考 / t8 英文投喂；只导出 t8）
+   * - new6：旧六标签仅中文（资产/音色可导，H3 报缺英文投喂，不回退中文卡片）
    * 先读 customizeBoard 写入的标记（保证改造后幂等），再按 DOM 语义 + 标签存在性判定。
    */
   function getBoardLayout(doc) {
-    const make = (layout) => layout === "new7"
-      ? { layout: "new7", assetTab: "t3", voiceTab: "t4", zhH3Tab: "t5", enH3Tab: "t6" }
-      : { layout: "old8", assetTab: "t5", voiceTab: "t6", zhH3Tab: "t7", enH3Tab: "t8" };
+    const make = (layout) => {
+      if (layout === "new6pair") return { layout, assetTab: "t3", voiceTab: "t4", h3Tab: "t5", source: "pair" };
+      if (layout === "new7") return { layout, assetTab: "t3", voiceTab: "t4", refTab: "t5", enH3Tab: "t6", source: "enTab" };
+      if (layout === "old8") return { layout, assetTab: "t5", voiceTab: "t6", zhH3Tab: "t7", enH3Tab: "t8", source: "enTab" };
+      return { layout: "new6", assetTab: "t3", voiceTab: "t4", h3Tab: "t5", source: "none" };
+    };
     const marked = doc?.documentElement?.dataset?.xndBoardLayout;
-    if (marked === "new7" || marked === "old8") return make(marked);
-    if (!doc) return make("old8");
+    if (marked === "new6pair" || marked === "new7" || marked === "old8" || marked === "new6") return make(marked);
+    if (!doc) return make("new6");
     const navText = (id) => String(doc.querySelector(`nav button[data-t="${id}"]`)?.textContent || "");
     const noteText = (id) => String(doc.getElementById(id)?.querySelector(".note")?.textContent || "");
+    const t5El = doc.getElementById("t5");
+    if (t5El && t5El.querySelector(".h3-en")) return make("new6pair");
     const t6Text = navText("t6") + " " + noteText("t6");
-    const t5Text = navText("t5") + " " + noteText("t5");
-    const isNew = !doc.getElementById("t7") && /H3\s*英文投喂/.test(t6Text) && /中文对照/.test(t5Text);
-    return make(isNew ? "new7" : "old8");
+    if (doc.querySelector('nav button[data-t="t6"]') && /H3\s*英文投喂|English\s*H3\s*Feed/i.test(t6Text)) return make("new7");
+    if (doc.getElementById("t7")) return make("old8");
+    return make("new6");
   }
 
   function collectItems(kind) {
@@ -218,16 +228,17 @@ export function installStoryboardPanel({ shell, onExport }) {
         .filter((item) => item.name && item.prompt);
     }
     if (kind === "h3") {
-      // H3 投喂原文不在 storyboard.json 里，直接从 iframe 看板逐字读取英文投喂卡片：
-      // 新七标签看板读 #t6「H3 英文投喂」，旧八标签看板读 #t8「H3 英文投喂」；
-      // 英文投喂由 xiaoneng-duanju skill 生成时直出，导演台不编译、不回退中文卡片或骨架。
-      // 每张卡片 = 一个分段（.ct 标题 / pre 投喂原文 / .cm 里的段时长）。
+      // H3 英文投喂原文不在 storyboard.json 里，直接从 iframe 看板逐字读取英文投喂卡片：
+      // new6pair 读 #t5 左栏 .card.h3-en；new7 读 #t6；old8 读 #t8 英文投喂。
+      // 中文对照（.card.h3-zh / t5 / t7）只展示，不参与导出；缺英文源一律报错，不回退中文。
       let doc;
       try { doc = frameEl.contentDocument; } catch (_) { throw new Error(missingEnglishFeed()); }
       if (!doc) throw new Error(missingEnglishFeed());
       const layout = getBoardLayout(doc);
-      const enTab = doc.getElementById(layout.enH3Tab);
-      const cards = enTab ? Array.from(enTab.querySelectorAll(".card")) : [];
+      if (layout.source === "none") throw new Error(missingEnglishFeed());
+      const enTab = doc.getElementById(layout.source === "pair" ? layout.h3Tab : layout.enH3Tab);
+      const cardSelector = layout.source === "pair" ? ".card.h3-en" : ".card";
+      const cards = enTab ? Array.from(enTab.querySelectorAll(cardSelector)) : [];
       const prompts = cards.map((card) => String(card.querySelector("pre")?.textContent || ""));
       if (!cards.length || prompts.some((p) => !p.trim())) throw new Error(missingEnglishFeed());
       return cards.map((card) => {
@@ -264,7 +275,7 @@ export function installStoryboardPanel({ shell, onExport }) {
     }
   }
 
-  /** 旧八标签看板改造：删 Moss/H3Image、Qwen 页改名、新增 t8 英文投喂并保留 t7 中文对照。 */
+  /** 旧八标签看板改造：删 Moss/H3Image、Qwen 页改名、t7 中文对照保留作参考；只导出 t8 英文投喂（缺则报错）。 */
   function customizeOldBoard(doc, layout) {
     // 1) 删除 Moss / H3Image 资产图标签（导航按钮 + 内容区）
     for (const el of Array.from(doc.querySelectorAll('nav button[data-t="t3"], #t3, nav button[data-t="t4"], #t4'))) el.remove();
@@ -276,38 +287,16 @@ export function installStoryboardPanel({ shell, onExport }) {
       "Qwen Image 2.1 规范（资产图提示词）：画种定调句 + 主体细节 + 环境 + 光线镜头 + 末尾一行描述性风格标签；比例不写正文、禁评分型标签。外观事实与剧本/分镜一致。",
       "Qwen Image 2.1 spec (Asset Image Prompts): style anchor + subject details + environment + lighting/camera + descriptive style tags; no aspect ratio in body, no scoring tags.",
     );
-    // 3) H3 中文版标签改名（保留中文原文作对照/质检）
+    // 3) H3 旧中文版标签改名（保留中文原文作对照/质检）
     const cnNav = doc.querySelector('nav button[data-t="t7"]');
     if (cnNav) cnNav.textContent = cnNav.textContent.replace(/H3\s*投喂原文|H3\s*中文对照/, "H3 中文对照");
-    // 4) 新增「H3 英文投喂」标签（中文对照保留在 t7）
-    const nav = doc.querySelector("nav");
-    const enNav = Array.from(nav.querySelectorAll("button")).find((b) => b.dataset.t === "t8") || doc.createElement("button");
-    enNav.dataset.t = "t8";
-    enNav.textContent = t("H3 英文投喂", "H3 English Feed");
-    if (!enNav.parentNode) nav.appendChild(enNav);
-    let enTab = doc.getElementById("t8");
-    if (!enTab) {
-      enTab = doc.createElement("div");
-      enTab.id = "t8";
-      enTab.className = "tab";
-      doc.querySelector("main")?.appendChild(enTab);
-    }
-    // 绑定标签切换（与看板自带 nav button 行为一致）
-    enNav.onclick = () => {
-      for (const x of nav.querySelectorAll("button")) x.classList.remove("on");
-      for (const x of doc.querySelectorAll(".tab")) x.classList.remove("on");
-      enNav.classList.add("on");
-      enTab.classList.add("on");
-      const main = doc.querySelector("main");
-      if (main) main.scrollTop = 0;
-    };
-    // 5) 导航序号重新排列
+    // 4) 保留旧看板已有 t8 英文投喂（若有）；若旧看板没有英文投喂，不伪造中文兜底，导出时提示缺英文投喂
     const navButtons = Array.from(doc.querySelectorAll("nav button"));
     navButtons.forEach((btn, index) => {
       const label = String(btn.textContent || "").trim().replace(/^\d+\s*/, "");
       btn.textContent = `${String(index).padStart(2, "0")} ${label}`;
     });
-    // 6) 头部副标题去掉 Moss/H3Image 并列出中英双版本
+    // 5) 头部副标题去掉 Moss/H3Image 并列出中英双版本
     const sub = doc.querySelector("header .sub");
     if (sub) {
       let text = sub.textContent || "";
@@ -319,58 +308,35 @@ export function installStoryboardPanel({ shell, onExport }) {
         "05 H3 中文对照 → 06 H3 英文投喂");
       sub.textContent = text;
     }
-    // 7) H3 中文对照（v0.45.3 → v0.46.0）：导出到视频生成的正文为英文投喂版，
-    //    这里在看板内保留一份完整的中文六段式对照，作者可随时核对「写的是什么」。
-    //    注意子节点不要用 .card 类，避免 collectItems("h3") 误收。
-    const h3Tab = doc.getElementById(layout.zhH3Tab);
-    if (h3Tab && !h3Tab.querySelector("[data-xnd-zh-ref]")) {
-      const box = doc.createElement("details");
-      box.setAttribute("data-xnd-zh-ref", "1");
-      box.style.cssText = "margin:10px 0 4px;padding:10px 14px;border:1px solid var(--line);border-radius:8px;background:var(--card);";
-      const sum = doc.createElement("summary");
-      sum.style.cssText = "cursor:pointer;font-size:13px;font-weight:600;color:var(--accent);";
-      sum.textContent = t("中文版 H3 提示词对照（质检用；导出视频生成使用英文投喂版）", "Chinese H3 Prompt Reference (for QC; English feed is exported to video generation)");
-      box.appendChild(sum);
-      for (const card of Array.from(h3Tab.querySelectorAll(".card"))) {
-        const item = doc.createElement("div");
-        item.className = "xnd-zhref-item";
-        item.style.cssText = "margin:10px 0 0;padding-top:8px;border-top:1px dashed var(--line);";
-        const head = doc.createElement("div");
-        head.style.cssText = "font-size:12px;font-weight:600;margin-bottom:4px;";
-        head.textContent = `${card.querySelector(".ct")?.textContent || ""} · ${card.querySelector(".cm")?.textContent || ""}`.trim();
-        const pre = doc.createElement("pre");
-        pre.style.cssText = "margin:0;white-space:pre-wrap;word-break:break-word;font-size:12px;line-height:1.55;max-height:260px;overflow:auto;";
-        pre.textContent = String(card.querySelector("pre")?.textContent || "").trim();
-        item.appendChild(head);
-        item.appendChild(pre);
-        box.appendChild(item);
-      }
-      const h3Bar = h3Tab.querySelector('[data-xnd-export="h3"]');
-      h3Tab.insertBefore(box, h3Bar || h3Tab.firstChild);
-    }
   }
 
-  /** 按版式把导出按钮挂到对应标签页；H3 导出一律取英文投喂版（新 t6 / 旧 t8）。 */
+  /** 按版式把导出按钮挂到对应标签页；H3 导出一律取英文投喂版（new6pair t5 左栏 / new7 t6 / old8 t8）。 */
   function installExportBars(doc, layout) {
-    const h3Label = t("导出 H3 提示词到视频生成（英文投喂）", "Export H3 prompts to video generation (English feed)");
+    const h3Label = t("导出 H3 英文投喂到视频生成", "Export English H3 feed to video generation");
     const bars = [
       ["qwen", layout.assetTab, t("导出资产图提示词到图像生成", "Export asset image prompts to image generation")],
       ["voice", layout.voiceTab, t("导出音色提示词到音频生成", "Export voice prompts to audio generation")],
-      ["h3", layout.enH3Tab, h3Label],
     ];
-    // 旧八标签看板保留中文对照页上的导出按钮（点击仍导出 t8 英文版），避免旧用法回归
-    if (layout.layout === "old8") bars.push(["h3", layout.zhH3Tab, h3Label]);
+    if (layout.source === "enTab") {
+      bars.push(["h3", layout.enH3Tab, h3Label]);
+      // 旧八标签看板保留中文对照页上的导出按钮（点击仍只导出英文 t8，缺英文则报错）
+      if (layout.layout === "old8") bars.push(["h3", layout.zhH3Tab, h3Label]);
+    } else {
+      // new6pair 挂在并排对照页 t5；旧六纯中文看板按钮仍可见，但点击会明确提示缺少英文投喂
+      bars.push(["h3", layout.h3Tab, h3Label]);
+    }
     for (const [kind, tabId, label] of bars) {
       const tab = doc.getElementById(tabId);
       if (!tab || tab.querySelector(`[data-xnd-export="${kind}"]`)) continue;
       const bar = makeExportBar(kind, label);
-      const firstCard = tab.querySelector(".card");
-      if (firstCard) tab.insertBefore(bar, firstCard);
+      // 只按标签页直接子节点锚定插入（new6pair 的 .card 嵌在 .h3-pair 里，不能对嵌套节点 insertBefore）
+      const anchor = Array.from(tab.children).find((el) => !el.classList.contains("note"));
+      if (anchor) tab.insertBefore(bar, anchor);
       else tab.insertBefore(bar, tab.firstChild);
     }
   }
 
-  /** iframe 看板改造：兼容新七标签与旧八标签，导出 H3 一律英文投喂、中文版留作对照。 */
+  /** iframe 看板改造：兼容 new6pair / new7 / old8；导出 H3 一律英文投喂，中文版仅作参考。 */
   function customizeBoard() {
     let doc;
     try { doc = frameEl.contentDocument; } catch (_) { return; }
@@ -378,7 +344,8 @@ export function installStoryboardPanel({ shell, onExport }) {
     const layout = getBoardLayout(doc);
     doc.documentElement.dataset.xndBoardLayout = layout.layout;
     if (layout.layout === "new7") customizeNewBoard(doc);
-    else customizeOldBoard(doc, layout);
+    else if (layout.layout === "old8") customizeOldBoard(doc, layout);
+    // new6pair：左英右中并排对照页原样保留；new6：旧六纯中文看板不改版，导出 H3 时报缺英文投喂
     installExportBars(doc, layout);
   }
 

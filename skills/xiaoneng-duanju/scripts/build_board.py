@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""通用单文件离线 HTML 工作台 — 七标签页（00 梗概 + 资产图提示词 + 音色 + H3 中英双版本）+ 一键复制
+"""通用单文件离线 HTML 工作台 — 六标签页（00 梗概 + 资产图提示词 + 音色 + t5 H3 中英并排对照，左英右中）+ 一键复制
 用法：cd _构建 && python build_board.py（需同目录有 data.py 与 build.py）
 """
 import io, os, re, json, html, base64
@@ -131,6 +131,22 @@ def card(title, meta, prompt, idx):
 <pre>{esc(prompt)}</pre></div>'''
 
 
+def pair_card(code, meta, en_prompt, en_idx, zh_prompt, zh_idx):
+    """同一分段的英文投喂（左）与中文对照（右）并排卡片。
+
+    左栏 .card.h3-en 是唯一可导出内容；右栏 .card.h3-zh 只作参考。
+    两栏共用同一行 meta，保证段时长/段间引导解析一致。
+    """
+    return f'''<div class="h3-pair" data-shot="{esc(code)}">
+ <div class="card h3-en"><div class="card-h"><div><div class="ct">{esc(code)} · 06 H3 英文投喂</div><div class="cm">{esc(meta)}</div></div>
+ <button class="copy copy-en" data-i="{en_idx}">复制英文</button></div>
+ <pre>{esc(en_prompt)}</pre></div>
+ <div class="card h3-zh"><div class="card-h"><div><div class="ct">{esc(code)} · 05 H3 中文对照</div><div class="cm">{esc(meta)}</div></div>
+ <button class="copy copy-zh" data-i="{zh_idx}">复制对照</button></div>
+ <pre>{esc(zh_prompt)}</pre></div>
+</div>'''
+
+
 def build():
     prompts = []  # (标题, 元信息, 提示词)
 
@@ -259,12 +275,12 @@ def build():
             'no': n, 'name': t, 'label': D.VOICE_LABEL[n], 'prompt': voice_prompt(n),
         })
 
-    # 05 H3 中文对照 + 06 H3 英文投喂（导出到视频生成使用英文版，<d> 台词逐字保中文）
-    h3_cards, en_cards, pack_shots = [], [], []
+    # 05 H3 左英右中并排对照：左栏英文为唯一投喂/导出内容，右栏中文仅作参考
+    pair_cards, pack_shots = [], []
     for s in D.SHOTS:
         idx = len(prompts)
         dur = s.get('dur', D.DUR)
-        # v1.6.58：07 看板卡片头同步 6i 分段续写时间轴元信息（与 07 md 逐字一致）。
+    # v1.6.58：H3 卡片头同步 6i 分段续写时间轴元信息（与中文对照 md 逐字一致）。
         _tl = segment_timeline(s)
         m = (f'{dur}s · {scene_of(s)}｜有效新增 {_tl["new_content_seconds"]:g}s'
              f'｜Guide 起点 {_tl["overlap_start"]:g}s'
@@ -273,13 +289,13 @@ def build():
         t = f'{s["code"]} · 05 H3 中文对照'
         hp = h3_prompt(s)
         prompts.append((t, m, hp))
-        h3_cards.append(card(t, m, hp, idx))
         en_idx = len(prompts)
         en_t = f'{s["code"]} · 06 H3 英文投喂'
         en_p = h3_en_prompt(s)
         prompts.append((en_t, m, en_p))
-        en_cards.append(card(en_t, m, en_p, en_idx))
-        pack_shots.append({'code': s['code'], 'dur': dur, 'prompt': hp, 'guide': D.shot_guide(s)})
+        # 05 中文对照只作参考；导演包/视频生成一律投喂 06 英文版原文
+        pack_shots.append({'code': s['code'], 'dur': dur, 'prompt': en_p, 'guide': D.shot_guide(s)})
+        pair_cards.append(pair_card(s['code'], m, en_p, en_idx, hp, idx))
 
     payload = json.dumps([{'t': t, 'm': m, 'p': p} for t, m, p in prompts], ensure_ascii=False)
     total = sum(p['dur'] for p in pack_shots)
@@ -348,8 +364,16 @@ summary{{cursor:pointer;color:var(--accent);font-weight:600;font-size:13px}}
 .card{{background:var(--card);border:1px solid var(--line);border-radius:10px;margin:12px 0;overflow:hidden}}
 .card-h{{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}}
 .ct{{font-weight:600}} .cm{{color:var(--mut);font-size:12px}}
+.h3-pairs{{display:flex;flex-direction:column;gap:16px;margin-top:12px}}
+.h3-pair{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:stretch}}
+.h3-pair>.card{{margin:0;display:flex;flex-direction:column;min-width:0}}
+.h3-pair>.card>pre{{flex:1 1 auto}}
+.h3-pair>.h3-en{{border-left:3px solid var(--accent)}}
+.h3-pair>.h3-zh{{border-left:3px solid var(--line)}}
 .copy{{border:1px solid var(--accent);color:var(--accent);background:transparent;border-radius:6px;padding:5px 14px;cursor:pointer;font-size:12px}}
 .copy:hover{{background:var(--accent);color:var(--on-ink)}} .copy.done{{border-color:var(--ok);color:var(--ok)}}
+.copy-en{{border-color:var(--ok);color:var(--ok)}} .copy-en:hover{{background:var(--ok);border-color:var(--ok);color:var(--on-ink)}}
+.copy-zh{{border-color:var(--line);color:var(--mut)}} .copy-zh:hover{{background:var(--bg);border-color:var(--accent);color:var(--accent)}}
 .pkctl{{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--mut)}}
 .pkctl select{{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:6px;padding:5px 8px;font-size:12px;cursor:pointer}}
 .packbtn{{border:1px solid var(--accent);background:var(--accent);color:var(--on-ink);border-radius:8px;padding:6px 12px;font-size:12px;cursor:pointer}}
@@ -360,13 +384,13 @@ pre{{margin:0;padding:14px 16px;white-space:pre-wrap;word-break:break-word;font:
 .note{{background:var(--note-bg);border:1px solid var(--note-line);color:var(--note-ink);border-radius:8px;padding:12px 16px;margin:12px 0;font-size:13px}}
 </style></head><body>
 <header><h1>{D.TITLE}短剧看板</h1>
-<div class="sub">{esc(D.SOURCE)}｜资产图直接参考生视频（V8 Ref2VA）｜00 梗概 → 01 剧本 → 02 分镜 → 03 资产图提示词 → 04 音色参考提示词 → 05 H3 中文对照 → 06 H3 英文投喂</div>
+<div class="sub">{esc(D.SOURCE)}｜资产图直接参考生视频（V8 Ref2VA）｜00 梗概 → 01 剧本 → 02 分镜 → 03 资产图提示词 → 04 音色参考提示词 → 05 H3 中英对照（左英 · 右中）</div>
 <div class="stats"><div class="stat">镜头 <b>{len(D.SHOTS)}</b></div><div class="stat">总时长 <b>{total:.0f}s</b></div>
 <div class="stat">资产 <b>{len(D.ASSETS)}</b></div><div class="stat">音色 <b>{len(voice_entries())}</b></div><div class="stat">H3 提示词 <b>{len(D.SHOTS)}</b></div>{f'<div class="stat">导演风格 <b>{esc(slug)}</b></div>' if slug else ''}<label class="pkctl">画面比例 <select id="aspectSel" aria-label="导演包画面比例">{aspect_opts}</select></label><label class="pkctl">分辨率 <select id="mpSel" aria-label="导演包分辨率">{mp_opts}</select></label><label class="pkctl">段间引导 <select id="guideSel" aria-label="导演包段间引导帧数">{guide_opts}</select></label><button id="packBtn" class="packbtn" type="button">导出导演包</button><button id="themeBtn" class="theme" type="button">深色模式</button></div></header>
 <nav>
 <button class="on" data-t="t0">00 故事梗概</button><button data-t="t1">01 剧本</button><button data-t="t2">02 分镜脚本</button>
 <button data-t="t3">03 资产图提示词</button><button data-t="t4">04 音色参考提示词</button>
-<button data-t="t5">05 H3 中文对照</button><button data-t="t6">06 H3 英文投喂</button>
+<button data-t="t5">05 H3 中英对照（左英 · 右中）</button>
 </nav>
 <main>
 <div id="t0" class="tab on"><div class="note">本页是全剧创作初衷锚点：分集结构、人物弧光、改编铁律与导演风格均已锁定，后续产物不得偏离。</div>{synopsis_html}</div>
@@ -374,8 +398,7 @@ pre{{margin:0;padding:14px 16px;white-space:pre-wrap;word-break:break-word;font:
 <div id="t2" class="tab"><div class="note">V8 写法：<b>段（生成单元，4–{getattr(D, 'MAX_SEG_DUR', 14)}s，分辨率 {getattr(D, 'RESOLUTION_MP', 0.5)}MP 档上限）→ 段内多个 shot（切镜）</b>。每段一条 H3 提示词，段内 shot 按剧情切分、各自有画面/动作/台词，切点由累计秒数推导。先镜头后分镜：一个场景/剧情单元落一段、换场景或换人物（硬切）才分段，时长服从内容不预先固定。同场景连续镜按「能并则并（≤{getattr(D, 'MAX_SEG_DUR', 14)}s/≤60字）→ 穿插换人 → 逻辑强绑定登记豁免」处置，避免硬切。资产图直接作为参考图生成视频，不再经分镜图环节。</div>{board_html}</div>
 <div id="t3" class="tab"><div class="note">资产图提示词（Qwen Image 2.1 规范）：画种定调句 + 主体细节 + 环境 + 光线镜头 + 末尾一行描述性风格标签；比例不写正文、禁评分型标签。角色=16:9 横屏 5 View 左中右分区（2头面特写+2无头站姿+1全身背面）；场景=镜头视角无人空镜；道具=单张白底写实照。对应看板导出按钮「导出资产图提示词到图像生成」。</div>{''.join(asset_cards)}</div>
 <div id="t4" class="tab"><div class="note">Qwen3-TTS VoiceDesign 音色描述：基础音色, 音色质感, 情感状态, 风格场景, 自定义描述.。生成的 wav 作 H3 参考音频，仅取声音、不驱动台词与口型。</div>{''.join(voice_cards)}</div>
-<div id="t5" class="tab"><div class="note">MiniMax H3 V8 Ref2VA 六段式中文对照（质检用；导到视频生成使用「06 H3 英文投喂」）：占位符用<b>全片一致的资产图全局号</b>（&lt;Subject 11&gt;/&lt;Picture 11&gt; 即图11，跨镜不重排；单镜 ≤9 张），参考音频 &lt;audio N&gt; 按定义行顺序占音频槽。头部选「画面比例 / 分辨率 / 段间引导」后点「导出导演包」下载 .mmxpack.zip（比例 {len(ASPECTS)} 档、分辨率 {len(MP_OPTIONS)} 档 {mp_label} MP，按 H3 官方分辨率表 / 导演台 ResolutionSelector 自动算宽高，默认 16:9 / 0.5MP = 960×544；段间引导 {len(GUIDE_OPTIONS)} 档 {'/'.join(str(g)+'帧' for g in GUIDE_OPTIONS)}，默认 {DEFAULT_GUIDE} 帧，<b>仅作用于需要引导的段</b>（段级 continuityFromPrev=true，换人/换场/首镜为 0 帧独立镜），不改动哪些段需要引导）；公共参数启用、资产图随包挂载，导入导演台后各镜提示词/时长/全局素材槽一次成形，无需逐镜上传资产图。<br><b>分段续写时间轴（v1.6.58）</b>：每段卡片头列出「有效新增 / Guide 起点（帧数/fps）」；非末段末尾留可稳定延续的 Guide 尾镜，下段 [Shot 1] 逐项复现上段身份/站位/姿势/表情/视线/动作相位/道具/机位/灯光颜色/声音相位后再展开新剧情，首帧之后才进新内容。</div>{''.join(h3_cards)}</div>
-<div id="t6" class="tab"><div class="note">H3 英文投喂版（点「导出 H3 提示词到视频生成」导入本版）：&lt;d&gt; 内对白逐字保留中文（除非角色被指定说非中文语言），&lt;d&gt; 外正文全英文、无中文工程指令与描述性词根；&lt;Subject N&gt;/&lt;Picture N&gt;/&lt;audio N&gt; 占位符全局号与中文对照版完全一致。本版由 xiaoneng-duanju skill 直接生成，不经导演台后期编译；&lt;d&gt; 内对白逐字保留中文，占位符全局号与中文对照一致。</div>{''.join(en_cards)}</div>
+<div id="t5" class="tab"><div class="note"><b>H3 提示词 · 左英右中并排对照</b>：左侧「06 H3 英文投喂」是<b>唯一导出投喂版</b>（由 xiaoneng-duanju skill 直接生成英文原文，&lt;d&gt; 内对白逐字保留中文，&lt;d&gt; 外全英文；点「导出 H3 英文投喂到视频生成」或「导出导演包」只导出左栏英文）；右侧「05 H3 中文对照」<b>仅供阅读参考</b>，不参与导出。两栏按分段一一对应（E1-S01 …），占位符用<b>全片一致的资产图全局号</b>（&lt;Subject 11&gt;/&lt;Picture 11&gt; 即图11，跨镜不重排；单镜 ≤9 张），参考音频 &lt;audio N&gt; 的 N=音色资产号+1（旁白=1、角色1=2…，跨镜一致；单镜≤3）。头部选「画面比例 / 分辨率 / 段间引导」后点「导出导演包」下载 .mmxpack.zip（比例 {len(ASPECTS)} 档、分辨率 {len(MP_OPTIONS)} 档 {mp_label} MP，按 H3 官方分辨率表 / 导演台 ResolutionSelector 自动算宽高，默认 16:9 / 0.5MP = 960×544；段间引导 {len(GUIDE_OPTIONS)} 档 {'/'.join(str(g)+'帧' for g in GUIDE_OPTIONS)}，默认 {DEFAULT_GUIDE} 帧，<b>仅作用于需要引导的段</b>（段级 continuityFromPrev=true，换人/换场/首镜为 0 帧独立镜），不改动哪些段需要引导）；公共参数启用、资产图随包挂载，导入导演台后各镜提示词/时长/全局素材槽一次成形，无需逐镜上传资产图。<br><b>分段续写时间轴（v1.6.58）</b>：每段卡片头列出「有效新增 / Guide 起点（帧数/fps）」；非末段末尾留可稳定延续的 Guide 尾镜，下段 [Shot 1] 逐项复现上段身份/站位/姿势/表情/视线/动作相位/道具/机位/灯光颜色/声音相位后再展开新剧情，首帧之后才进新内容。</div><div class="h3-pairs">{''.join(pair_cards)}</div></div>
 </main>
 <script>
 const P={payload};

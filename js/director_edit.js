@@ -1,4 +1,4 @@
-// 小能导演台 · 视频剪辑模块（v0.38.0）
+// 小能导演台 · 视频剪辑模块（v0.45.0）
 // ------------------------------------------------------------------
 // UI 与项目原版完全同构：外壳浮层几何、头部条（.xnd-gen-head / .xnd-gen-subtabs /
 // .xnd-gen-spacer / .xnd-gen-status）、按钮（.xnd-btn）、输入控件样式全部复用
@@ -58,12 +58,28 @@ function parseSrt(text) {
 }
 
 const FILTERS = {
-  none: { zh: "无", css: "" },
-  bw: { zh: "黑白", css: "grayscale(1)" },
-  sepia: { zh: "旧照", css: "sepia(.8) contrast(1.05)" },
-  vivid: { zh: "浓艳", css: "saturate(1.4) contrast(1.1)" },
-  night: { zh: "夜戏", css: "brightness(.92) saturate(.8)" },
+  none: { zh: "无", css: "", vignette: false },
+  bw: { zh: "黑白", css: "grayscale(1)", vignette: false },
+  sepia: { zh: "旧照", css: "sepia(.8) contrast(1.05)", vignette: false },
+  vivid: { zh: "浓艳", css: "saturate(1.4) contrast(1.1)", vignette: false },
+  night: { zh: "夜戏", css: "brightness(.92) saturate(.8)", vignette: false },
+  hk_film: { zh: "港式电影", css: "contrast(1.14) saturate(1.24) sepia(.12) hue-rotate(-6deg)", vignette: true },
+  shaw: { zh: "邵氏电影", css: "contrast(1.22) saturate(1.38) sepia(.28) brightness(1.02)", vignette: true },
+  wong: { zh: "王家卫电影", css: "contrast(1.18) saturate(1.32) brightness(.88) sepia(.18) hue-rotate(18deg)", vignette: true },
+  zhang: { zh: "张艺谋电影", css: "contrast(1.2) saturate(1.55) sepia(.1) brightness(1.03)", vignette: false },
+  film_retro: { zh: "胶片复古", css: "sepia(.35) contrast(.92) saturate(.85) brightness(1.04)", vignette: true },
+  teal_orange: { zh: "青橙电影", css: "contrast(1.12) saturate(1.22) sepia(.16) hue-rotate(-12deg)", vignette: true },
+  noir: { zh: "黑色电影", css: "grayscale(1) contrast(1.45) brightness(.88)", vignette: true },
+  cyber: { zh: "赛博朋克", css: "contrast(1.22) saturate(1.55) hue-rotate(28deg) brightness(.94)", vignette: true },
+  jp_fresh: { zh: "日系清新", css: "brightness(1.1) contrast(.9) saturate(.92) sepia(.08)", vignette: false },
+  western: { zh: "美式西部", css: "sepia(.48) contrast(1.12) saturate(1.1) brightness(1.02)", vignette: true },
+  suspense: { zh: "冷调悬疑", css: "brightness(.86) contrast(1.2) saturate(.78) hue-rotate(-18deg)", vignette: true },
+  dream: { zh: "柔光梦境", css: "contrast(.88) saturate(1.08) brightness(1.08) sepia(.1)", vignette: false },
 };
+
+// 转场默认时长（秒）：旧版 0.5~0.6s 太快，视觉上几乎看不到转场
+const TRANS_DEFAULT_D = 1.5;
+const TRANS_DEFAULT_DELAY = 0;
 
 // 转场预设：value 与 ffmpeg xfade transition 同名；预览用 CSS 近似合成
 const TRANSITIONS = [
@@ -119,9 +135,12 @@ function installStyle() {
       background:var(--xb3); box-shadow:var(--xshadow); display:flex; align-items:center; justify-content:center; overflow:hidden; }
     .xnd-edit-stage video { position:absolute; inset:0; width:100%; height:100%; object-fit:contain; display:block; }
     .xnd-edit-stage .ph { font-size:12px; color:var(--xm); }
-    .xnd-edit-flash { position:absolute; inset:0; pointer-events:none; opacity:0; }
+    .xnd-edit-flash { position:absolute; inset:0; pointer-events:none; opacity:0; z-index:3; }
     .xnd-edit-sub { position:absolute; left:8%; right:8%; bottom:6%; text-align:center; font-size:14px; line-height:1.5;
-      color:#fff; text-shadow:0 1px 3px #000, 0 0 8px #000; pointer-events:none; white-space:pre-wrap; }
+      color:#fff; text-shadow:0 1px 3px #000, 0 0 8px #000; pointer-events:none; white-space:pre-wrap; z-index:4; }
+    /* 风格滤镜暗角层（与后端 vignette 对应），盖在视频上、字幕下 */
+    #xnd-shell .xnd-edit-stage[data-vignette="1"]::after { content:""; position:absolute; inset:0; pointer-events:none;
+      z-index:3; background:radial-gradient(ellipse at center, transparent 42%, rgba(0,0,0,.55) 100%); }
     /* 时间线盒：与原版面板同边框/圆角/背景/阴影 */
     .xnd-edit-tl { flex:none; border:1px solid var(--xl); border-radius:10px; background:var(--xb2);
       box-shadow:var(--xshadow); padding:8px 10px; display:flex; flex-direction:column; gap:6px; }
@@ -207,8 +226,9 @@ export function installEditPanel({ shell } = {}) {
           <div class="xnd-edit-trim xnd-gen-row" style="gap:7px;flex-wrap:wrap;font-size:11px;color:var(--xm)">
             <span>放置</span><span class="xnd-edit-modes" data-role="edit-modes"><button class="xnd-gen-subtab" type="button" data-xnd-mode="pack" title="片段永远从开头顺序排满">吸头</button><button class="xnd-gen-subtab" type="button" data-xnd-mode="snap" title="段与段自动吸附：齐平相接、不重叠不留缝">段间吸附</button><button class="xnd-gen-subtab" type="button" data-xnd-mode="free" title="完全自由摆放，可留任意空隙">随意放置</button></span>
       <span>出片</span><span class="xnd-edit-modes" data-role="edit-pipe"><button class="xnd-gen-subtab" type="button" data-xnd-pipe="ffmpeg" title="本地 ffmpeg 重编码导出（快）">普通剪辑</button><button class="xnd-gen-subtab" type="button" data-xnd-pipe="remotion" title="生成 Remotion 工程本机渲染口播视频；Agent 编排片头与字幕主题">Remotion 编排</button></span>
-            <button class="xnd-btn" type="button" data-action="edit-play">▶ 播放时间线</button>
-            <button class="xnd-btn" type="button" data-action="edit-stop">■ 停</button>
+            <button class="xnd-btn" type="button" data-action="edit-play">▶ 播放</button>
+            <button class="xnd-btn" type="button" data-action="edit-pause">⏸ 暂停</button>
+            <button class="xnd-btn" type="button" data-action="edit-stop">■ 停止</button>
             <button class="xnd-btn" type="button" data-action="edit-split" title="在播放头处分割选中片段（S）">✂ 分割</button>
             <button class="xnd-btn" type="button" data-action="edit-undo" title="撤销（Ctrl+Z）">↶</button>
             <button class="xnd-btn" type="button" data-action="edit-redo" title="重做（Ctrl+Y）">↷</button>
@@ -222,6 +242,8 @@ export function installEditPanel({ shell } = {}) {
             <button class="xnd-btn" type="button" data-action="edit-right">▶</button>
             <button class="xnd-btn" type="button" data-action="edit-delclip">删除片段</button>
             <span>转场</span><select data-role="edit-trans">${TRANSITIONS.map(([v, zh]) => `<option value="${v}">${zh}</option>`).join("")}</select>
+            <span>时长</span><input type="number" step="0.1" min="0.2" max="10" value="${TRANS_DEFAULT_D}" data-role="edit-trans-d" style="width:52px" title="转场持续时间（秒）" />
+            <span>延迟</span><input type="number" step="0.1" min="0" max="10" value="${TRANS_DEFAULT_DELAY}" data-role="edit-trans-delay" style="width:52px" title="转场开始前的停顿（秒）：前段定格后再开始转场" />
           </div>
         </div>
       </div>
@@ -243,6 +265,8 @@ export function installEditPanel({ shell } = {}) {
   const volWrap = panel.querySelector('[data-role="edit-volwrap"]');
   const volEl = panel.querySelector('[data-role="edit-vol"]');
   const transEl = panel.querySelector('[data-role="edit-trans"]');
+  const transDEl = panel.querySelector('[data-role="edit-trans-d"]');
+  const transDelayEl = panel.querySelector('[data-role="edit-trans-delay"]');
   const filterEl = panel.querySelector('[data-role="edit-filter"]');
   const subLangEl = panel.querySelector('[data-role="edit-sublang"]');
   const fileEl = panel.querySelector('[data-role="edit-file"]');
@@ -257,6 +281,7 @@ export function installEditPanel({ shell } = {}) {
   window.__xndEditDbg = () => ({ mode: tl.mode || "pack", at: tl.video.map((c) => Number(c.at) || 0) });
   let selected = null; // {track:"video"|"audio"|"sub", index}
   let playing = false;
+  let paused = false;
   let playTimer = 0;
   let playStart = 0;
   let playOffset = 0;
@@ -330,17 +355,42 @@ export function installEditPanel({ shell } = {}) {
   function transAt(i) {
     const t = tl.trans[i];
     if (!t || t === "none") return { name: "none", d: 0 };
-    return typeof t === "object" ? { name: t.name || "fade", d: Number(t.d) || 0 } : { name: "fade", d: Number(t) || 0 };
+    return typeof t === "object"
+      ? { name: t.name || "fade", d: Number(t.d) || 0, delay: Math.max(0, Number(t.delay) || 0) }
+      : { name: "fade", d: Number(t) || 0, delay: 0 };
+  }
+  function setTransAt(i, name, d, delay) {
+    if (name === "none" || !(d > 0)) tl.trans[i] = "none";
+    else tl.trans[i] = { name, d: Math.max(0.2, Math.min(10, Number(d) || TRANS_DEFAULT_D)),
+      delay: Math.max(0, Math.min(10, Number(delay) || 0)) };
+  }
+  function syncTransControls(i) {
+    if (i == null || i < 0) {
+      transEl.value = "none";
+      transDEl.value = String(TRANS_DEFAULT_D);
+      transDelayEl.value = String(TRANS_DEFAULT_DELAY);
+      return;
+    }
+    const tr = transAt(i);
+    transEl.value = tr.name;
+    transDEl.value = String(tr.d || TRANS_DEFAULT_D);
+    transDelayEl.value = String(tr.delay || 0);
   }
   /** 含转场重叠的时间线布局；snap/free 模式按片段 at 绝对定位 */
   function layout() {
     const pos = [];
     const free = tl.mode !== "pack";
-    let cum = 0;
+    let cum = 0, shift = 0;
     for (let i = 0; i < tl.video.length; i++) {
-      pos.push(free ? Math.max(0, Number(tl.video[i].at) || 0) : cum);
+      pos.push(free ? Math.max(0, Number(tl.video[i].at) || 0) + shift : cum);
       cum += clipDur(tl.video[i]);
-      if (i < tl.video.length - 1) cum -= Math.min(transAt(i).d, clipDur(tl.video[i]) / 2, clipDur(tl.video[i + 1]) / 2);
+      if (i < tl.video.length - 1) {
+        const tr = transAt(i);
+        const ov = Math.min(tr.d || 0, clipDur(tl.video[i]) / 2, clipDur(tl.video[i + 1]) / 2);
+        // 延迟 = 前段定格时长：后段整体后移 delay 秒，转场窗口为 [pos[i+1], pos[i+1]+d]
+        cum += tr.delay - ov;
+        shift += tr.delay;
+      }
     }
     let end = 0;
     for (let i = 0; i < tl.video.length; i++) end = Math.max(end, pos[i] + clipDur(tl.video[i]));
@@ -436,7 +486,8 @@ export function installEditPanel({ shell } = {}) {
       try { va.currentTime = Math.min(t, (va.duration || t) - 0.05); } catch (_) {}
       va.volume = Number(clip.vol ?? 1);
       vb.dataset.key = ""; vb.style.opacity = "0";
-      subEl.textContent = "";
+      const cue = tl.subs.find((c) => t >= c.start && t <= c.end);
+      subEl.textContent = cue ? cue.text : "";
     });
   }
   function stopPlaybackSilent() {
@@ -598,9 +649,14 @@ export function installEditPanel({ shell } = {}) {
     pushUndo();
     tl[track].push(clip);
     if (tl.mode === "snap") {
-      let t = 0;
-      for (let i = 0; i < tl[track].length - 1; i++) t += clipDur(tl[track][i]);
+      const cur = tl[track].slice(0, -1);
+      const firstAt = cur.length
+        ? Math.min(...cur.map((c, i) => track === "video" ? layout().pos[i] : audioPos(i)))
+        : 0;
+      let t = firstAt;
+      for (const c of cur) t += clipDur(c);
       clip.at = t;
+      rechainSnap(track);
     }
     selected = { track, index: tl[track].length - 1 };
     renderTimeline(); saveTimeline();
@@ -639,8 +695,14 @@ export function installEditPanel({ shell } = {}) {
     const order = list
       .map((c, i) => ({ i, s: kind === "video" ? posOf[i] : audioPos(i) }))
       .sort((a, b) => a.s - b.s);
-    let t = 0;
-    for (const o of order) { list[o.i].at = t; t += clipDur(list[o.i]); }
+    // 首段不在开头时保持其原位，后续段依次吸附到前一段末尾（不吸头）
+    let t = Math.max(0, order[0].s);
+    let shift = 0;
+    for (const o of order) {
+      list[o.i].at = kind === "video" ? Math.max(0, t - shift) : t;
+      t += clipDur(list[o.i]);
+      if (kind === "video" && o.i < tl.video.length - 1) shift += transAt(o.i).delay;
+    }
   }
 
   function snapValue(v, kind, exceptIndex, ppsNow, dSelf = 0) {
@@ -720,7 +782,7 @@ export function installEditPanel({ shell } = {}) {
           x.title = `与下一片段之间的转场：${tr.name === "none" ? "无" : tr.name + " " + tr.d + "s"}`;
           x.addEventListener("click", () => {
             selected = { track: "video", index: i };
-            transEl.value = tr.name;
+            syncTransControls(i);
             selInfo.textContent = list[i].name;
             subTextEl.value = "";
             volWrap.hidden = false;
@@ -738,6 +800,7 @@ export function installEditPanel({ shell } = {}) {
     tl.subs.forEach((cue, i) => {
       const block = document.createElement("div");
       block.className = "xnd-edit-clip sub" + (selected && selected.track === "sub" && selected.index === i ? " on" : "");
+      block.dataset.cueIndex = String(i);
       block.style.left = cue.start * P + "px";
       block.style.width = Math.max(6, (cue.end - cue.start) * P) + "px";
       const lbl = document.createElement("span");
@@ -749,7 +812,11 @@ export function installEditPanel({ shell } = {}) {
       block.append(hl, hr);
       bindSubDrag(block, hl, hr, i);
       block.title = `${fmtSec(cue.start)} → ${fmtSec(cue.end)}\n${cue.text}\n双击改文字 / 拖边缘调时长`;
-      block.addEventListener("click", () => selectSub(i));
+      // 双击直接编辑：selectSub 不再重建 DOM，click.detail>=2 也兜底触发内联输入
+      block.addEventListener("click", (e) => {
+        if (e.detail >= 2) { e.stopPropagation(); openSubEditor(i, block); return; }
+        selectSub(i);
+      });
       block.addEventListener("dblclick", (e) => { e.stopPropagation(); openSubEditor(i, block); });
       trackSub.appendChild(block);
     });
@@ -766,35 +833,39 @@ export function installEditPanel({ shell } = {}) {
         tl.subs.sort((a, b) => a.start - b.start);
         saveTimeline();
         renderTimeline();
-        const idx = tl.subs.findIndex((c) => c.start === start);
-        const blk = trackSub.querySelectorAll(".xnd-edit-clip")[idx];
+        const newCue = tl.subs.find((c, k) => c.start === start && !c.text);
+        const idx = newCue ? tl.subs.indexOf(newCue) : -1;
+        const blk = idx >= 0 ? trackSub.querySelector(`.xnd-edit-clip[data-cue-index="${idx}"]`) : null;
         if (blk) openSubEditor(idx, blk);
       });
     }
     const rp = document.createElement("div");
     rp.className = "xnd-edit-play";
-    rp.style.display = playing ? "" : "none";
-    rp.style.left = playOffset * P + "px";
+    rp.style.display = (playing || paused || playOffset > 0) ? "" : "none";
+    rp.style.left = (playing ? playPos() : playOffset) * P + "px";
     rulerEl.appendChild(rp);
     [trackVideo, trackAudio, trackSub].forEach((t) => {
       const p = document.createElement("div");
       p.className = "xnd-edit-play";
-      p.style.display = playing ? "" : "none";
-      p.style.left = playOffset * P + "px";
+      p.style.display = (playing || paused || playOffset > 0) ? "" : "none";
+      p.style.left = (playing ? playPos() : playOffset) * P + "px";
       t.appendChild(p);
     });
     if (playing) panel.querySelectorAll(".xnd-edit-play").forEach((p) => { p.style.left = playPos() * P + "px"; });
+    syncTransControls(selected && selected.track === "video" ? selected.index : null);
   }
 
   function selectSub(i) {
     selected = { track: "sub", index: i };
     const cue = tl.subs[i];
+    if (!cue) return;
     inEl.value = String(Math.round(cue.start * 10) / 10);
     outEl.value = String(Math.round(cue.end * 10) / 10);
     subTextEl.value = cue.text || "";
     selInfo.textContent = `字幕 #${i + 1}`;
     volWrap.hidden = true;
-    renderTimeline();
+    // 只切换选中态，不重建 DOM（否则双击的第二次点击落到新元素上，dblclick 不触发）
+    trackSub.querySelectorAll(".xnd-edit-clip").forEach((b, k) => b.classList.toggle("on", k === i));
     setStatus(`编辑字幕 #${i + 1}：改文字或起止时间后点「应用」`);
   }
 
@@ -927,8 +998,14 @@ export function installEditPanel({ shell } = {}) {
               let slot = others.findIndex((o) => tc < o.s + o.d / 2);
               if (slot < 0) slot = others.length;
               const seq = [...others.slice(0, slot), self, ...others.slice(slot)];
-              let t = 0;
-              for (const o of seq) { tl[kind][o.i].at = t; t += o.d; }
+              // 首段不在开头时保持链的锚点，不强行吸头
+              let t = Math.max(0, seq[0].s);
+              let shift = 0;
+              for (const o of seq) {
+                tl[kind][o.i].at = kind === "video" ? Math.max(0, t - shift) : t;
+                t += o.d;
+                if (kind === "video" && o.i < tl.video.length - 1) shift += transAt(o.i).delay;
+              }
               renderTimelineSoft();
               return;
             }
@@ -1083,12 +1160,14 @@ export function installEditPanel({ shell } = {}) {
     applyFilterCss();
   }
   function applyFilterCss() {
-    const css = FILTERS[filterEl.value].css || "";
+    const f = FILTERS[filterEl.value] || FILTERS.none;
+    const css = f.css || "";
     if (va) va.style.filter = css;
     if (vb) vb.style.filter = css;
+    stageEl.dataset.vignette = f.vignette ? "1" : "0";
   }
 
-  function playPos() { return playing ? playOffset + (Date.now() - playStart) / 1000 : 0; }
+  function playPos() { return playing ? playOffset + (Date.now() - playStart) / 1000 : playOffset; }
 
   /** 预览转场合成：按类型给上层视频加 CSS 效果 */
   function applyTransPreview(topEl, name, p) {
@@ -1136,6 +1215,7 @@ export function installEditPanel({ shell } = {}) {
     if (!tl.video.length && !tl.audio.length) { setStatus("时间线上还没有片段。", "err"); return; }
     ensurePlayers();
     playing = true;
+    paused = false;
     playStart = Date.now();
     playOffset = fromT;
     const tick = () => {
@@ -1160,6 +1240,7 @@ export function installEditPanel({ shell } = {}) {
       if (vi >= 0) {
         setClipOn(va, tl.video[vi], vLocal);
         va.style.zIndex = "1";
+        va.style.opacity = "1";
         if (nextVi >= 0) {
           setClipOn(vb, tl.video[nextVi], nextLocal);
           vb.style.zIndex = "2";
@@ -1195,11 +1276,30 @@ export function installEditPanel({ shell } = {}) {
 
   function stopPlayback() {
     playing = false;
+    paused = false;
+    playOffset = 0;
+    playStart = 0;
+    cancelAnimationFrame(playTimer);
+    try { va && va.pause(); } catch (_) {}
+    try { vb && vb.pause(); } catch (_) {}
+    try { audioEl && audioEl.pause(); } catch (_) {}
+    if (flashEl) flashEl.style.opacity = "0";
+    if (subEl) subEl.textContent = "";
+    renderTimeline();
+  }
+
+  /** 暂停在当前播放进度：冻结时间指针，再点播放从此位置续播 */
+  function pausePlayback() {
+    if (!playing) return;
+    playOffset = Math.min(layout().total, playPos());
+    playing = false;
+    paused = true;
     cancelAnimationFrame(playTimer);
     try { va && va.pause(); } catch (_) {}
     try { vb && vb.pause(); } catch (_) {}
     try { audioEl && audioEl.pause(); } catch (_) {}
     renderTimeline();
+    setStatus(`已暂停于 ${fmtSec(playOffset)}（再点播放从此续播）`);
   }
 
   function previewItem(item) {
@@ -1297,12 +1397,16 @@ export function installEditPanel({ shell } = {}) {
     tl.subs.sort((a, b) => a.start - b.start);
     saveTimeline();
     renderTimeline();
-    const idx = tl.subs.findIndex((c) => c.start === start);
-    const blk = trackSub.querySelectorAll(".xnd-edit-clip")[idx];
+    const newCue = tl.subs.find((c) => c.start === start && !c.text);
+    const idx = newCue ? tl.subs.indexOf(newCue) : -1;
+    const blk = idx >= 0 ? trackSub.querySelector(`.xnd-edit-clip[data-cue-index="${idx}"]`) : null;
     if (blk) openSubEditor(idx, blk);
     setStatus(`已在 ${fmtSec(start)} 新建字幕：直接输入文字，回车确认`, "ok");
   });
-  panel.querySelector('[data-action="edit-play"]').addEventListener("click", () => startPlayback(playOffset));
+  panel.querySelector('[data-action="edit-play"]').addEventListener("click", () => {
+    startPlayback(playOffset);
+  });
+  panel.querySelector('[data-action="edit-pause"]').addEventListener("click", pausePlayback);
   panel.querySelector('[data-action="edit-stop"]').addEventListener("click", stopPlayback);
   panel.querySelector('[data-action="edit-split"]').addEventListener("click", splitAtPlayhead);
   panel.querySelector('[data-action="edit-undo"]').addEventListener("click", undo);
@@ -1399,10 +1503,23 @@ export function installEditPanel({ shell } = {}) {
     if (!selected || selected.track !== "video") { setStatus("转场作用于视频轨相邻片段：先选中前一段。", "err"); return; }
     pushUndo();
     const name = transEl.value;
-    tl.trans[selected.index] = name === "none" ? "none" : { name, d: name === "fade" ? 0.5 : 0.6 };
+    if (name === "none") tl.trans[selected.index] = "none";
+    else setTransAt(selected.index, name, Number(transDEl.value) || TRANS_DEFAULT_D, Number(transDelayEl.value) || 0);
     renderTimeline(); saveTimeline();
-    setStatus(name === "none" ? "转场：无（硬切）" : `转场：${name}`, "ok");
+    const tr = transAt(selected.index);
+    setStatus(name === "none" ? "转场：无（硬切）"
+      : `转场：${name} · 时长 ${tr.d}s · 延迟 ${tr.delay}s`, "ok");
   });
+  function updateTransTiming() {
+    if (!selected || selected.track !== "video" || transEl.value === "none") return;
+    pushUndo();
+    setTransAt(selected.index, transEl.value, Number(transDEl.value), Number(transDelayEl.value));
+    renderTimeline(); saveTimeline();
+    const tr = transAt(selected.index);
+    setStatus(`转场：${transEl.value} · 时长 ${tr.d}s · 延迟 ${tr.delay}s`);
+  }
+  transDEl.addEventListener("change", updateTransTiming);
+  transDelayEl.addEventListener("change", updateTransTiming);
   filterEl.addEventListener("change", applyFilterCss);
   rulerEl.addEventListener("pointerdown", (e) => {
     const rect = rulerEl.getBoundingClientRect();
@@ -1437,7 +1554,7 @@ export function installEditPanel({ shell } = {}) {
     switch (e.code) {
       case "Space":
         e.preventDefault();
-        if (playing) stopPlayback(); else startPlayback(playOffset);
+        if (playing) pausePlayback(); else startPlayback(playOffset);
         break;
       case "KeyS":
         e.preventDefault(); splitAtPlayhead();

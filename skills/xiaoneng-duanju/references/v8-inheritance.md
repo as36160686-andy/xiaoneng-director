@@ -6,7 +6,7 @@
 
 ## 一、从 V8 继承什么
 
-| 能力 | V8 原文路径（相对 `C:/Users/36160/.workbuddy/skills/v8-manju-laoli/`） | 在本 skill 的用途 |
+| 能力 | V8 原文路径（相对 `~/.workbuddy/skills/v8-manju-laoli/`） | 在本 skill 的用途 |
 |---|---|---|
 | 立项锁系统 | `short-drama-director/SKILL.md`（锁系统章节） | 开工九项锁的定义、台账格式、`check_locks.py` |
 | 锁台账检查 | 本 skill `scripts/check_locks.py`（v1.6.11 内置精简版，源自 `short-drama-director/scripts/check_locks.py`） | 九项锁 src=user + 凭证 + 时间戳机检，`validate.py` 交付首门；V8 原脚本在 `v8-manju-laoli` 目录，本管线不依赖它 | |

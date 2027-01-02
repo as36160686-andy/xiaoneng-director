@@ -91,4 +91,4 @@ V9 开场锁 = **三组 8 项 + D 段缝（仅多段）= 9 项**，交付形态�
 ## 七、版本锚点
 
 - 底座参考：**manju-laoli-skill V9.0.0**（2026-12-22），<https://github.com/lixiaoxiao9888-create/manju-laoli-skill>（MIT），主分支 `main`；核心文件 `short-drama-director/SKILL.md`、`short-drama-director/README.md`、`README.md`、`WIKI_INDEX.md`。
-- 本 skill 产出管线版本：xiaoneng-duanju v1.6.64（七产物 + MiniMax H3 Ref2VA + HTML 工作台）；本次仅升级规则底座至 V9，管线版本号不变。
+- 本 skill 产出管线版本：xiaoneng-duanju v1.7.1（七产物 + MiniMax H3 Ref2VA + 英文唯一投喂 + 六标签中英并排 HTML 工作台）；规则底座为 V9。

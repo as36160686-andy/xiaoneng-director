@@ -1,11 +1,11 @@
-# ComfyUI Xiaoneng Director (V9.0)
+# ComfyUI Xiaoneng Director (V9 base)
 
 [中文](README.md) · English
 
 A ComfyUI custom node pack that concentrates reference videos, paired source audio, fixed guides and standalone images / audio onto one editable timeline, driving MiniMax H3 to generate segmented videos from a single shot to any length — with **selective run + cache composition**, A/V sync, per-segment progress and low-resolution preview.
 
-- Current version: **0.10.4 (V9.0)**, released 2026-12-21. Full history in [CHANGELOG.md](CHANGELOG.md).
-- Companion skill: [xiaoneng-duanju v1.6.59](https://github.com/as36160686-andy/xiaoneng-duanju) — turns a script into eight prompt sets plus a `.mmxpack.zip` director pack that imports into this director.
+- Current version: **0.44.29**, released 2027-01-02. Full history in [CHANGELOG.md](CHANGELOG.md).
+- Companion skill: [xiaoneng-duanju v1.7.1](https://github.com/as36160686-andy/xiaoneng-duanju) — turns a script into a seven-product prompt pack (direct-written English H3 feed + Chinese reference) plus a `.mmxpack.zip` director pack that imports into this director.
 - Project positioning: xiaoneng_Director is an independent ComfyUI custom node pack focused on selective-run semantics, A/V sync, timeline segment management, by-slot material merge, drag-reorder and run observability.
 
 ---
@@ -30,22 +30,17 @@ A ComfyUI custom node pack that concentrates reference videos, paired source aud
 2. Drag the bundled workflow `example_workflows/0.MiniMax H3导演台.json` into ComfyUI (or search for `MiniMax H3` and build one yourself).
 3. Drag reference images / videos / audio onto the timeline → set the GEN range → run. See [Basic Usage](#basic-usage) below.
 
-**Optional enhancements (all degrade gracefully when missing):** `taeh3.safetensors` → `models/vae_approx/` (hi-res live preview); H3 latent upscaler → `models/latent_upscale_models/` (two-stage second pass); Tela runtime → acceleration; copy `skills/xiaoneng-duanju/` to `~/.dsh/skills/` for DSH agent-driven generation.
+**Optional enhancements (all degrade gracefully when missing):** `taeh3.safetensors` → `models/vae_approx/` (hi-res live preview); H3 latent upscaler → `models/latent_upscale_models/` (two-stage second pass); Tela runtime → acceleration; copy `skills/xiaoneng-duanju/` into your agent's skill directory for agent-driven generation (DSH example: `~/.dsh/skills/`; any agent honoring the `SKILL.md` convention can use it).
 
 ---
 
-## Recent Changes (v0.9.4 → v0.10.0, 2026-12-21)
+## Recent Changes (v0.44.29, 2027-01-02)
 
-- **Refresh Page** (formerly New Project): the `⟳ Refresh Page` button clears the current video page's timeline, assets, prompts and segment cache (saved global projects are not affected; confirmation guard included).
-- **Global project management**: New / Save / Open project buttons right after the director title. Once a project folder is chosen, every module saves into the project folder (`images/` `audio/` `video/`); save/open snapshots all module states and media, and opening clears existing resources before restoring.
-- **Storyboard module**: first module in the director, auto-mounts storyboards produced by xiaoneng-duanju (even if the director was closed); hides the H3Image tab with renumbered tabs, and exports Moss/Qwen/voice prompts into the image/audio preset prompt pane.
-- **Node cleanup and rename**: `MiniMax H3 Material Planner` is now **MiniMax H3 Director**. Removed the unused `Prompt Index` input and `Material Plan` output; the node now exposes a single **Segment Plan** output (slot 0) wired to the Finite Segment Sampler. Stale `Import Preset` slots in old workflows were also cleaned up.
-- **Generation stage progress**: a stage panel in the low-res monitor shows ① model load ② low-res sampling (N/6 steps) ③ high-res sampling (N/2 steps) ④ VAE decode, with the active stage pulsing and completed stages checked. Steps are broadcast from the sampler in real time; WebSocket failures never affect output. The panel is left-aligned with the text, and the "No video is available for preview" hint plus the Play preview button were removed.
-- **Timeline interaction**: segment labels shortened to `Segment N · drag body to reorder`; the matching lower segment tab pulses during generation; export mode and select-all sit together on the left; a top-toolbar button inserts a segment before the selected one.
-- **Segment guidance**: per-segment guide frames support `1/5/22/39/56`, with Chinese labels "引导帧数 / 开启·关闭全局引导", aligned with the `xiaoneng-duanju` skill pack contract.
-- **Companion skill**: `xiaoneng-duanju` updated to v1.6.67 with the five guide-frame tiers and four-field director pack contract.
-- Workflow: renamed to `0.MiniMax H3导演台.json` (the repo's single workflow, with complete segment prompts), synced to the new node definition; the old `导演台V9.0.json` and `3.导演台V9.0.json` have been removed from the repo.
-- **Unified project description**: the body text and repository About now use xiaoneng_Director throughout; external origin-project references were removed from the description, while the Acknowledgements section is kept as-is.
+- **H3 prompts: English-only feed, Chinese for reference only**: the storyboard workbench now has six tabs, with `05 H3 Bilingual (English Left · Chinese Right)` showing each segment side by side; export and the director pack read only the left English column (written directly by `xiaoneng-duanju v1.7.1` into `H3_EN`). The Chinese column is for reading and QC only; there is no post-compilation, and legacy six-tab Chinese-only boards no longer silently fall back to Chinese prompts (they report the missing English feed and ask for regeneration).
+- **H3 stray speech and burned-in subtitles**: segments without dialogue no longer declare or encode reference audio; speakers are bound explicitly to their voice right before `<d>`; the engine encodes only `<Picture N>` / `<audio N>` actually addressed by the final prompt, dropping unreferenced pictures and standalone audios (locked source-audio tracks stay); the segment-continuation instruction is injected in the prompt's language (English for English prompts, Chinese for legacy Chinese drafts).
+- **Storyboard export**: recognizes the new six-tab bilingual board, the seven-tab English board and the legacy eight-tab board, always exports English only, and raises an explicit error when the English feed is missing.
+- **Edit and subtitles**: transition delay is supported (freeze and keep silence on the outgoing clip before the transition); auto-captioning retries without VAD when VAD filters out all speech from non-silent audio; new film-look presets (HK, Shaw, Wong Kar-wai, retro film, teal-orange, noir, cyber, fresh Japanese, western, suspense, dream); template durations align to H3-legal `5 + 17×n` frames.
+- **Companion skill**: bundled `xiaoneng-duanju` updated to v1.7.1 (direct-written English H3 feed + Chinese reference + six-tab bilingual layout + word-root cleaning class ⑨ text-carrier co-framing and D26b subtitle diagnosis).
 
 > Backend node-definition and sampler changes require a **ComfyUI restart**; frontend-only changes take effect after a hard refresh. See [CHANGELOG.md](CHANGELOG.md) for the full itemized history.
 

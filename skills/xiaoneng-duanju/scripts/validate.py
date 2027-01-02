@@ -2,10 +2,10 @@
 """全量校验器 — 七产物管线（00故事梗概 + 资产图提示词(Qwen 2.1) + 音色 + H3 中文对照 + H3 英文投喂，资产图直接参考生视频 V8 Ref2VA）
 校验：故事梗概锚点 / 开场钩子模式（旁白 / 入戏 / 无，画外旁白可选）/ 导演风格转译 / 逐镜 txt / H3 六段式 / 图号对齐(Sx=x==N) /
       口型 / 表演镜头 / 角色五视图 / 场景镜头视角 / 道具单张 / 无分镜图残留 / 禁用字段 /
-      HTML 七标签同步（t0..t6）。
+       HTML 六标签与 H3 中英并排同步（t0..t5，t5 左英右中、仅英文导出）。
 用法：cd _构建 && python validate.py   退出码 0 = 全部通过
 """
-import io, os, sys, re, json, base64, zipfile
+import io, os, sys, re, json, base64, zipfile, html as _html
 import data as D
 import film_direction as FD
 from build import (ROOT, h3_prompt, h3_en_prompt, H3_EN_SECTIONS, voice_prompt, ref_assets_of,
@@ -48,7 +48,7 @@ HAND_PROP_BANNED = ('手持道具', '手中拿', '手里拿', '握笔', '执笔'
 
 
 def check_h3_en(D, tbl, md_text=None, html_text=None):
-    """06 H3 英文投喂直出门：D.H3_EN 逐字直出 / 06 md 与 HTML t6 同步 / 六段 / <d> 逐字 /
+    """06 H3 英文投喂直出门：D.H3_EN 逐字直出 / 06 md 与 HTML 看板 t5 左栏 .h3-en 同步 / 六段 / <d> 逐字 /
     占位符全局号 / <d> 外零汉字 / detailed_description 实词≥60 / 禁止骨架与编译字样。
     """
     errs = []
@@ -77,7 +77,7 @@ def check_h3_en(D, tbl, md_text=None, html_text=None):
     if html_text:
         pm = re.search(r'const P=(\[.*?\]);\n', html_text, re.S)
         if not pm:
-            errs.append((tag, 'HTML 找不到 const P，无法核对 t6 英文投喂卡片'))
+            errs.append((tag, 'HTML 找不到 const P，无法核对 t5 左栏英文投喂卡片'))
         else:
             try:
                 for x in json.loads(pm.group(1)):
@@ -123,11 +123,11 @@ def check_h3_en(D, tbl, md_text=None, html_text=None):
         elif want is not None and got_md != want:
             errs.append((code, '06 md 正文与 D.H3_EN 不逐字一致（禁止编译/改写）'))
         if got_t6 is None:
-            errs.append((code, 'HTML t6 缺该镜英文投喂卡片'))
+            errs.append((code, 'HTML t5 左栏缺该镜英文投喂卡片'))
         elif want is not None and got_t6 != want:
-            errs.append((code, 'HTML t6 卡片与 D.H3_EN 不逐字一致（禁止编译/改写）'))
+            errs.append((code, 'HTML t5 左栏英文卡片与 D.H3_EN 不逐字一致（禁止编译/改写）'))
         if got_md is not None and got_t6 is not None and got_md != got_t6:
-            errs.append((code, '06 md 与 HTML t6 不同步'))
+            errs.append((code, '06 md 与 HTML t5 左栏英文不同步'))
         body = got_md if got_md is not None else (got_t6 or '')
         if not body:
             continue
@@ -1134,9 +1134,25 @@ def check():
         else:
             p = json.loads(m.group(1))
             h3 = [x for x in p if '05 H3 中文对照' in x['t']]
-            for tag in ('t0', 't1', 't2', 't3', 't4', 't5', 't6'):
+            for tag in ('t0', 't1', 't2', 't3', 't4', 't5'):
                 if f'data-t="{tag}"' not in h:
                     errs.append(('HTML', f'缺标签 {tag}'))
+            # 05 H3 中英并排对照页：同一页面左英右中，t5 内每段一个 .h3-pair（.h3-en + .h3-zh）
+            pairs = h.count('<div class="h3-pair"')
+            if pairs != len(D.SHOTS):
+                errs.append(('HTML', f'中英并排对照段数不一致：HTML {pairs} vs 分镜 {len(D.SHOTS)}'))
+            for s in D.SHOTS:
+                code = s['code']
+                en_t = _html.escape(f'{code} · 06 H3 英文投喂')
+                zh_t = _html.escape(f'{code} · 05 H3 中文对照')
+                if en_t not in h or zh_t not in h:
+                    errs.append(('HTML', f'{code} 并排对照缺英文或中文栏'))
+                want_en = _html.escape(h3_en_prompt(s))
+                want_zh = _html.escape(h3_prompt(s))
+                if want_en not in h:
+                    errs.append(('HTML', f'{code} 左栏英文 pre 与 06 英文投喂不逐字一致'))
+                if want_zh not in h:
+                    errs.append(('HTML', f'{code} 右栏中文 pre 与 05 中文对照不逐字一致'))
             # 资产图提示词（Qwen Image 2.1）在看板 P 数组里，且不得残留 Moss/H3Image
             if 'Qwen Image 2.1' not in h:
                 errs.append(('HTML', '缺资产图提示词规范标签 Qwen Image 2.1'))
@@ -1154,7 +1170,7 @@ def check():
                       if x['p'] != tbl.get(x['t'].split(' · ')[0], '').rstrip('\n')]
             if unsync:
                 errs.append(('HTML', f'H3不同步 {len(unsync)}: {unsync[:3]}'))
-            # v1.6.58 看板 6i 时间轴门：07 卡片头 meta 须含有效新增/Guide 起点，t7 说明须含分段续写时间轴。
+            # v1.6.58 看板 6i 时间轴门：H3 卡片头 meta 须含有效新增/Guide 起点，t5 说明须含分段续写时间轴。
             for x in h3:
                 for _needle in ('有效新增', 'Guide 起点', '帧/', 'fps'):
                     if _needle not in x['m']:
@@ -1333,8 +1349,9 @@ def check():
                             errs.append(('导演包', f'时间轴 {len(tl.get("segments") or [])} 镜 != {len(D.SHOTS)}'))
                         for i, s in enumerate(D.SHOTS, 1):
                             gj = json.loads(zf.read(f'asset_groups/{i:02d}/group.json'))
-                            if gj.get('prompt') != tbl.get(s['code'], '').rstrip('\n'):
-                                errs.append((s['code'], '导演包提示词与逐镜 txt 不一致'))
+                            # 导演包/视频生成投喂 06 英文原文；逐镜 txt 与 t5 为 05 中文参考
+                            if gj.get('prompt') != h3_en_prompt(s):
+                                errs.append((s['code'], '导演包提示词与 06 英文投喂不一致'))
                             if gj.get('durationSec') != s['dur']:
                                 errs.append((s['code'], '导演包时长与数据不一致'))
                             # 段级引导门：全局关闭时全 false；显式重开时与 shot_guide 逐镜对账

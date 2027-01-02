@@ -1,14 +1,14 @@
-﻿# 小能短剧 · xiaoneng-duanju
+# 小能短剧 · xiaoneng-duanju
 
 [English](README_EN.md)
 
 把小说 / 剧本改编成可直接投喂 **MiniMax H3 V8 Ref2VA** 的短剧提示词包，交付一个可双击打开的**单文件离线 HTML 工作台**，并可一键导出能直接导入 ComfyUI 导演台的 `.mmxpack.zip`。
 
-> **配套导演台：V9.0（插件版本 0.9.0）** — https://github.com/as36160686-andy/xiaoneng-director
+> **配套导演台：xiaoneng-director v0.44.29** — https://github.com/as36160686-andy/xiaoneng-director
 >
-> 本 skill 产出的导演包与 V9.0 对齐：公共素材池、段间引导、分辨率档位、分段素材槽均按导演台 V9.0 的语义生成。导入后资产图与参考音频随包挂好，无需逐镜上传。
+> 本 skill 产出的导演包与导演台 0.44.29（V9 底座）对齐：公共素材池、段间引导、分辨率档位、分段素材槽均按导演台语义生成。导入后资产图与参考音频随包挂好，无需逐镜上传。
 
-**当前版本 v1.7.0**（2027-01-02）：管线升级为 **V9 规则底座 + 七产物**——规则底座继承 manju-laoli-skill V9.0.0（三组 8 项规则 + D 段缝九项锁 + 9 条烧钱 P0 硬红线 + 双前置导演思考门 D1~D5·V1~V5 + 三防与预算铁律，H3 适配边界见 `references/v9-inheritance.md`）；产物改为七件（00 故事梗概 → ①剧本 → ②分镜脚本 → ③资产图提示词（Qwen Image 2.1 唯一一套）→ ④音色参考提示词 → ⑤H3 中文对照（质检用）→ ⑥H3 英文投喂），**⑥ 英文投喂由 skill 生成故事/分镜时直接撰写写入 `data.py::H3_EN`，逐字直出、不经导演台后期编译**（`<d>` 台词逐字保中文、正文全英文无中文工程词根，占位符全局号与中文对照完全一致）；生成前弹卡问分辨率档（0.5/0.6/0.7/0.8/0.9MP，档位决定单段时长上限 8~14s）。另含 v1.6.63 落地的 forest-laoli-h3 三大能力与 v1.6.66 实测新增的词根清洗**第⑨类「文字载体共镜根」**（说话窗口内亮屏手机/纸张/招牌与说话人同框→台词被路由成烧字幕，抑制句拦不住、必须改构图）+ 诊改 D26b 码；`references/word-root-cleaning.md` / `diagnose.md` / `director-prethinking.md` 三份权威文件齐备。完整版本要点见文末。
+**当前版本 v1.7.1**（2027-01-02）：管线为 **V9 规则底座 + 七产物 + 英文唯一投喂**——规则底座继承 manju-laoli-skill V9.0.0（三组 8 项规则 + D 段缝九项锁 + 9 条烧钱 P0 硬红线 + 双前置导演思考门 D1~D5·V1~V5 + 三防与预算铁律，H3 适配边界见 `references/v9-inheritance.md`）；产物为七件（00 故事梗概 → ①剧本 → ②分镜脚本 → ③资产图提示词（Qwen Image 2.1 唯一一套）→ ④音色参考提示词 → ⑤H3 中文对照（仅参考/质检）→ ⑥H3 英文投喂），**⑥ 英文投喂由 skill 生成故事/分镜时直接撰写写入 `data.py::H3_EN`，逐字直出、不经导演台后期编译，也是唯一导出到视频生成的版本**（`<d>` 台词逐字保中文、正文全英文无中文工程词根，占位符全局号与中文对照完全一致）。离线工作台为 **t0..t5 六标签**，`t5` 同页逐段并排对照：**左栏英文（可复制/导出）、右栏中文参考**，导出时只读取左栏英文。生成前弹卡问分辨率档（0.5/0.6/0.7/0.8/0.9MP，档位决定单段时长上限 8~14s）。保留 v1.6.63 落地的 forest-laoli-h3 三大能力与 v1.6.66 实测新增的词根清洗**第⑨类「文字载体共镜根」**（说话窗口内亮屏手机/纸张/招牌与说话人同框→台词被路由成烧字幕，抑制句拦不住、必须改构图）+ 诊改 D26b 码；`references/word-root-cleaning.md` / `diagnose.md` / `director-prethinking.md` 三份权威文件齐备。完整版本要点见文末。
 
 ---
 
@@ -23,11 +23,11 @@ flowchart TD
     E --> F[perf_data.py 逐镜表演]
     E --> G[build.py 生成七产物]
     F --> G
-    G --> H["单文件离线 HTML 工作台<br/>t0..t6 七标签 / 深浅主题 / 一键复制"]
+    G --> H["单文件离线 HTML 工作台<br/>t0..t5 六标签（t5 左英右中并排对照）/ 深浅主题 / 一键复制"]
     G --> I[director_pack.py 导出 .mmxpack.zip]
     H --> J[validate.py 确定性质量门<br/>EXIT=0 才可交付]
     I --> J
-    J --> K[导入 ComfyUI 导演台 V9.0]
+    J --> K[导入 ComfyUI 导演台 0.44.29]
     K --> L[公共池自动挂好资产图与参考音频 → 生成视频]
 ```
 
@@ -60,13 +60,13 @@ flowchart TD
 | 05 | `05_H3中文对照.md` + `逐镜投喂/*.txt` | MiniMax H3 V8 Ref2VA 六段式中文原文（对照/质检） |
 | 06 | `06_H3英文投喂.md` | 导出视频生成的英文投喂版：<d> 保中文、其余正文英文、全局编号同号 |
 
-资产图提示词仅保留 Qwen Image 2.1 一套（由 `OBS_CHAR / OBS_SCENE / OBS_PROP` 单一事实源生成），去掉 Moss/H3Image 两套；H3 中文版供质检对照，英文投喂版供导出视频生成（<d> 内对白逐字保中文）。
+资产图提示词仅保留 Qwen Image 2.1 一套（由 `OBS_CHAR / OBS_SCENE / OBS_PROP` 单一事实源生成），去掉 Moss/H3Image 两套；H3 中文版（05）只供阅读与质检对照，英文投喂版（06）是导出视频生成的唯一投喂版（`<d>` 内对白逐字保中文、其余正文全英文、全局编号同号）。
 
 ---
 
 ## 离线 HTML 工作台
 
-`00_新管线工作台.html`：七标签固定顺序 `t0 故事梗概 → t1 剧本 → t2 分镜 → t3 资产图提示词（Qwen 2.1）→ t4 音色参考提示词 → t5 H3 中文对照 → t6 H3 英文投喂`，默认打开 `t0`。标题与标签栏固定、只内容区滚动；每条提示词一键复制；深浅主题切换写入 `localStorage`，首屏无闪烁。无外链 CSS/JS，`file://` 直接可用，格式已锁定、校验器有硬门。
+`00_新管线工作台.html`：六标签固定顺序 `t0 故事梗概 → t1 剧本 → t2 分镜 → t3 资产图提示词（Qwen 2.1）→ t4 音色参考提示词 → t5 H3 中英对照（左英 · 右中）`，默认打开 `t0`。`t5` 同一段左侧英文投喂、右侧中文对照一一对应：左栏英文是唯一投喂/导出内容（导出 H3、导出导演包、复制英文都用左栏），右栏中文仅供阅读参考、不导出；标题与标签栏固定、只内容区滚动；每条提示词一键复制；深浅主题切换写入 `localStorage`，首屏无闪烁。无外链 CSS/JS，`file://` 直接可用，格式已锁定、校验器有硬门。
 
 ---
 
@@ -107,14 +107,15 @@ flowchart TD
 
 ---
 
-## 快速开始
+## 快速开始（任意 agent 通用）
 
 ```bash
-# 1. 安装：解压到 WorkBuddy 的 skill 目录
-#    ~/.workbuddy/skills/xiaoneng-duanju/
+# 1. 安装：把整个 xiaoneng-duanju/ 目录放进你所用 agent 的 skill 目录
+#    （示例：~/.workbuddy/skills/xiaoneng-duanju/、~/.dsh/skills/xiaoneng-duanju/，
+#     或任何支持 SKILL.md 约定的 agent；也可以直接把目录路径告诉 agent）
 
 # 2. 复制模板到项目构建目录，改 data.py / perf_data.py（单一真相源）
-cp ~/.workbuddy/skills/xiaoneng-duanju/assets/project_template/*.py <项目>/_构建/
+cp <skill目录>/assets/project_template/*.py <项目>/_构建/
 cd <项目>/_构建
 
 # 3. 导演风格选择（可选）
@@ -127,9 +128,9 @@ python build.py && python build_board.py
 python validate.py
 ```
 
-在 WorkBuddy 中说「用 xiaoneng-duanju 做短剧」并贴入剧本即可走完整管线。所有产物**不要在 Markdown / txt 里手改**——改 `data.py` / `perf_data.py` 后整体重建。
+在任意 agent 中说「用 xiaoneng-duanju 做短剧」并贴入剧本（或把该 skill 目录路径指给它）即可走完整管线；skill 自带纯 Python 脚本与模板，不依赖特定 agent 的私有接口，只需本机有 Python 3。所有产物**不要在 Markdown / txt 里手改**——改 `data.py` / `perf_data.py` 后整体重建。
 
-拿到导演包后：在看板点「导出导演包」下载 zip → 导入 ComfyUI 导演台 V9.0 → 公共池资产自动挂好 → 按包内引导设置生成。
+拿到导演包后：在看板点「导出导演包」下载 zip → 导入 ComfyUI 导演台 0.44.29 → 公共池资产自动挂好 → 按包内引导设置生成。
 
 ---
 
@@ -141,7 +142,7 @@ xiaoneng-duanju/
 ├── scripts/
 │   ├── select_director.py         # 21 位导演风格选择门
 │   ├── build.py                   # 七产物 + 逐镜 txt 生成器
-│   ├── build_board.py             # 七标签离线看板生成器
+│   ├── build_board.py             # 六标签离线看板生成器（t5 中英并排对照，仅英文导出）
 │   ├── director_pack.py           # .mmxpack.zip 生成器（档位单一真相源）
 │   ├── shot_merge.py              # 严格合并 + 同场景去推拉
 │   ├── check_locks.py             # 立项锁九项凭证机检
@@ -157,22 +158,24 @@ xiaoneng-duanju/
 
 | 环节 | 依赖 |
 | --- | --- |
-| 管线编排 | WorkBuddy + 本 skill（纯 Python 脚本，无 API key） |
+| 管线编排 | 任意支持 SKILL.md 的 agent + 本 skill（纯 Python 3 标准库脚本，无 API key） |
+| 视频生成前导出 | ComfyUI + **xiaoneng-director 插件**（放进 `ComfyUI/custom_nodes/` 后重启 ComfyUI 即可，跨机器通用） |
 | 资产图 | ComfyUI + Qwen Image 2.1 |
 | 参考音频 | ComfyUI + Qwen3-TTS VoiceDesign |
-| 视频生成 | **xiaoneng-director V9.0**（MiniMax H3 V8 Ref2VA） |
+| 视频生成 | **xiaoneng-director v0.44.29**（MiniMax H3 V8 Ref2VA） |
 | 帧网格 | 24 FPS，4–分辨率档上限（0.5–0.9MP 定档）按剧情动态，帧数对齐 `17k+5` |
 
 ---
 
 ## 版本要点
 
+- **v1.7.1**（2027-01-02）：H3 投喂改为**英文唯一投喂**（由本 skill 直接撰写 `D.H3_EN` 英文六段正文，不经导演台后期编译；中文对照只供阅读与质检）；工作台合并为六标签，`t5 H3 中英对照（左英 · 右中）` 同页逐段并排、仅左栏英文参与导出；中英并排/导演包导出/词根清洗等规则与示例文档同步更新；插件共同解决 H3 音频整段自动配乐导致非台词段乱说话、画面文字载体诱导烧字幕的问题（见导演台 CHANGELOG）。
 - **v1.7.0**（2027-01-02）：V9 规则底座 + 七产物管线（详见顶部「当前版本」）；六遍词根清洗（第 6 遍专清文字载体）与诊改 D26a/D26b 码。
 - **v1.6.63**（2026-12-20）：参考开源项目 forest-laoli-h3 补三大能力，全部按中文正文适配、不回退既有铁律：
   - `references/director-prethinking.md` — 导演前置可拍性思考（写剧本/分镜前的物理容器校验、动作可拍性转译、画幅排布、导演五步决策、舞台状态卡、自检三问）。
   - `references/word-root-cleaning.md` — 词根清洗纪律（H3 按词找画面；九类禁根——⑨ 文字载体共镜根 v1.6.66 实测新增 + 改写九公式 + 六遍清洗；口型/闭口/旁白/人数锚/字幕/时间窗等抑制句豁免）。
   - `references/diagnose.md` — 废片逆向诊改（D01–D50 码 + 卡死四维排查树 + 稿子病/渲染端责任田分流）。
-  - 三套均为写作/归因纪律，非 validate 硬门，不改七产物格式与看板七标签锁定结构。
+  - 三套均为写作/归因纪律，非 validate 硬门，不改七产物格式与看板锁定结构（六标签、t5 中英并排对照、仅英文导出）。
 - **v1.6.62**：修复单 shot 段收势句位置错（台词殿后）+ 导演包分辨率校验写死 0.5 两处 latent bug（青狐剧 0.9MP 档重编暴露）。
 - **v1.6.61**：分辨率联动分镜时长（0.9→8s … 0.5→14s）+ 先镜头后分镜、按剧情合并多 shot 段。
 - **v1.6.60**：看板交付默认段间引导 39 帧（合法档 1/5/22/39/56）。

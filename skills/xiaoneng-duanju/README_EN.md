@@ -1,14 +1,14 @@
-﻿# xiaoneng-duanju (XiaoNeng Short Drama)
+# xiaoneng-duanju (XiaoNeng Short Drama)
 
 [简体中文](README.md) · English
 
 Adapts a novel / screenplay into a production-ready prompt pack for **MiniMax H3 V8 Ref2VA**, delivered as a single-file **offline HTML workbench** you can double-click to open, with one-click export of a `.mmxpack.zip` director pack that imports directly into the ComfyUI timeline director.
 
-> **Companion director: xiaoneng-director** — https://github.com/as36160686-andy/xiaoneng-director
+> **Companion director: xiaoneng-director v0.44.29** — https://github.com/as36160686-andy/xiaoneng-director
 >
-> The director pack produced by this skill is aligned with V9.0 semantics: shared material pool, inter-segment guidance, resolution presets and per-segment material slots are all generated to match. After import, asset images and reference audio are attached by the pack — no per-shot manual upload.
+> The director pack produced by this skill is aligned with xiaoneng-director 0.44.29 (V9 base) semantics: shared material pool, inter-segment guidance, resolution presets and per-segment material slots are all generated to match. After import, asset images and reference audio are attached by the pack — no per-shot manual upload.
 
-**Current version v1.7.0** (2027-01-02): the pipeline upgrades to the **V9 rule base + seven products** — the rule base inherits manju-laoli-skill V9.0.0 (three rule groups, D seam nine locks, nine money-burning P0 hard red lines, dual pre-director thinking gates; H3 adaptation boundary in `references/v9-inheritance.md`); products are now seven (00 story synopsis → ① screenplay → ② storyboard → ③ asset-image prompts (single Qwen Image 2.1 set) → ④ voice reference prompts → ⑤ H3 Chinese comparison (QC) → ⑥ H3 English feed), and **⑥ the English feed is written directly by the skill when authoring the story/storyboard into `data.py::H3_EN`, exported verbatim with no post-compilation by the director console** (`<d>` dialogue stays verbatim Chinese, body text is all-English with no Chinese engineering word roots, global placeholder numbers match the Chinese comparison exactly); a resolution preset (0.5/0.6/0.7/0.8/0.9MP, capping per-segment duration 8–14s) is asked before generation. Also includes the three forest-laoli-h3 capabilities (v1.6.63) and the word-root cleaning **class ⑨ "text-carrier co-frame root"** added from live testing in v1.6.66 (a lit phone/paper/sign co-framed with the speaker in a dialogue window routes the dialogue into burned-in subtitles — suppression sentences cannot stop it, the composition must change) plus diagnosis code D26b; the authoritative files `references/word-root-cleaning.md` / `diagnose.md` / `director-prethinking.md` are all present. Full highlights at the bottom.
+**Current version v1.7.1** (2027-01-02): the pipeline is the **V9 rule base + seven products** — the rule base inherits manju-laoli-skill V9.0.0 (three rule groups, D seam nine locks, nine money-burning P0 hard red lines, dual pre-director thinking gates; H3 adaptation boundary in `references/v9-inheritance.md`); products are seven (00 story synopsis → ① screenplay → ② storyboard → ③ asset-image prompts (single Qwen Image 2.1 set) → ④ voice reference prompts → ⑤ H3 Chinese comparison (QC only) → ⑥ H3 English feed), and **⑥ the English feed is the only prompt exported to video generation**. It is written directly by the skill when authoring the story/storyboard into `data.py::H3_EN` and exported verbatim with no post-compilation by the director console (`<d>` dialogue stays verbatim Chinese, body text is all-English with no Chinese engineering word roots, global placeholder numbers match the Chinese comparison exactly). The offline workbench has six tabs `t0..t5`; `t5` shows English on the left and Chinese on the right for each segment on one page, and **only the English side is exported**. This release also fixes H3 stray speech and burned-in subtitles: the engine disables automatic music replacement on MP3-based H3 outputs (ambient-only, no automatic BGM match) and hardens prompt word-root rules against text-carrier co-framing. Full highlights at the bottom.
 
 ---
 
@@ -21,13 +21,13 @@ flowchart TD
     C --> D[Opening hook gate<br/>voice-over / in-scene / no hook]
     D --> E["Single source of truth: _build/data.py<br/>SYNOPSIS 7 elements + shot table + asset table + LOOK_PHASE"]
     E --> F[perf_data.py per-shot performance]
-    E --> G[build.py generates 8 artifacts]
+    E --> G[build.py generates 7 artifacts]
     F --> G
-    G --> H["Single-file offline HTML workbench<br/>t0..t6 tabs / light+dark theme / one-click copy"]
+    G --> H["Single-file offline HTML workbench<br/>t0..t5 six tabs (t5 English left / Chinese right) / light+dark theme / one-click copy"]
     G --> I[director_pack.py exports .mmxpack.zip]
     H --> J[validate.py deterministic quality gates<br/>EXIT=0 required before delivery]
     I --> J
-    J --> K[Import into ComfyUI director V9.0]
+    J --> K[Import into ComfyUI director 0.44.29]
     K --> L[Shared pool auto-attaches asset images and reference audio -> generate video]
 ```
 
@@ -57,16 +57,16 @@ flowchart TD
 | 02 | `02_storyboard.md` | 4s to resolution-tier cap per segment (shots designed first; pick 0.5–0.9MP before generation, see SKILL.md 1a); ≤26 chars single shot / ≤60 chars merged segment; per-shot director notes |
 | 03 | `03_asset_prompts.md` | Qwen Image 2.1 only (renamed Asset Image Prompts): medium declaration + five-part structure + style-tag line |
 | 04 | `04_voice_prompts.md` | Qwen3-TTS VoiceDesign format |
-| 05 | `05_H3_zh_reference.md` + `per_shot/*.txt` | MiniMax H3 V8 Ref2VA Chinese reference for QC |
-| 06 | `06_H3_en_feed.md` | English feed exported to video generation: <d> dialogue verbatim Chinese, English elsewhere, identical global placeholder numbers |
+| 05 | `05_H3中文对照.md` + `逐镜投喂/*.txt` | MiniMax H3 V8 Ref2VA Chinese reference for reading and QC only |
+| 06 | `06_H3英文投喂.md` | The only English feed exported to video generation: <d> dialogue verbatim Chinese, English elsewhere, identical global placeholder numbers |
 
-Only the Qwen Image 2.1 asset-image prompt set remains (Moss/H3Image removed), generated from a single `OBS_CHAR / OBS_SCENE / OBS_PROP` fact; keep the Chinese H3 version for QC and export the English feed to video generation (<d> dialogue verbatim Chinese).
+Only the Qwen Image 2.1 asset-image prompt set remains (Moss/H3Image removed), generated from a single `OBS_CHAR / OBS_SCENE / OBS_PROP` fact; the Chinese H3 version (05) is for reading and QC only, and the English feed (06) is the sole feed exported to video generation (<d> dialogue verbatim Chinese).
 
 ---
 
 ## Offline HTML Workbench
 
-`00_workbench.html`: seven tabs in fixed order `t0 Synopsis → t1 Screenplay → t2 Storyboard → t3 Asset Image Prompts (Qwen 2.1) → t4 Voice Reference → t5 H3 Chinese Reference → t6 H3 English Feed`, opening on `t0`. Title and tab bar are fixed while only the content area scrolls; every prompt has one-click copy; light/dark theme persists via `localStorage` with no flash on first paint. No external CSS/JS — works directly over `file://`. Format is locked and enforced by validator gates.
+`00_新管线工作台.html`: six tabs in fixed order `t0 Synopsis → t1 Screenplay → t2 Storyboard → t3 Asset Image Prompts (Qwen 2.1) → t4 Voice Reference → t5 H3 Bilingual (English Left · Chinese Right)`, opening on `t0`. In `t5`, each segment pairs the English feed on the left with the Chinese reference on the right in one row; the left English card is the only copy/export source (export H3, export director pack, copy English), and the right Chinese card is reference only and is never exported. Title and tab bar are fixed while only the content area scrolls; every prompt has one-click copy; light/dark theme persists via `localStorage` with no flash on first paint. No external CSS/JS — works directly over `file://`. Format is locked and enforced by validator gates.
 
 ---
 
@@ -107,14 +107,15 @@ Full rules in `SKILL.md`; hard-gate details in `scripts/validate.py`; H3 writing
 
 ---
 
-## Quick Start
+## Quick Start (agent-agnostic)
 
 ```bash
-# 1. Install: unpack into WorkBuddy's skill directory
-#    ~/.workbuddy/skills/xiaoneng-duanju/
+# 1. Install: place the whole xiaoneng-duanju/ directory into the skills folder of
+#    whichever agent you use (examples: ~/.workbuddy/skills/xiaoneng-duanju/,
+#    ~/.dsh/skills/xiaoneng-duanju/), or point any agent at this SKILL.md directory
 
 # 2. Copy the template into the project build dir, edit data.py / perf_data.py (single source of truth)
-cp ~/.workbuddy/skills/xiaoneng-duanju/assets/project_template/*.py <project>/_build/
+cp <skill-dir>/assets/project_template/*.py <project>/_构建/
 cd <project>/_build
 
 # 3. Director style selection (optional)
@@ -127,9 +128,9 @@ python build.py && python build_board.py
 python validate.py
 ```
 
-In WorkBuddy, say "make a short drama with xiaoneng-duanju" and paste the script to run the full pipeline. **Never hand-edit artifacts in Markdown / txt** — change `data.py` / `perf_data.py` and rebuild everything.
+In any agent supporting the SKILL.md convention, say "make a short drama with xiaoneng-duanju" and paste the script (or give it the skill directory path) to run the full pipeline. All scripts are pure Python 3 standard-library code with no agent-private API or API keys. **Never hand-edit artifacts in Markdown / txt** — change `data.py` / `perf_data.py` and rebuild everything.
 
-With the director pack: click "Export director pack" in the workbench to download the zip → import into ComfyUI director V9.0 → shared-pool assets attach automatically → generate using the pack's guidance settings.
+With the director pack: click "Export director pack" in the workbench to download the zip → import into ComfyUI director 0.44.29 → shared-pool assets attach automatically → generate using the pack's guidance settings.
 
 ---
 
@@ -137,11 +138,11 @@ With the director pack: click "Export director pack" in the workbench to downloa
 
 ```text
 xiaoneng-duanju/
-├── SKILL.md                       # execution rules, project locks, 8-artifact pipeline, workbench format, rules
+├── SKILL.md                       # execution rules, project locks, 7-artifact pipeline, workbench format, rules
 ├── scripts/
 │   ├── select_director.py         # 21 director style selection gate
-│   ├── build.py                   # 8 artifacts + per-shot txt generator
-│   ├── build_board.py             # 8-tab offline workbench generator
+│   ├── build.py                   # 7 artifacts + per-shot txt generator
+│   ├── build_board.py             # 6-tab offline workbench generator (t5 English/Chinese side by side, English only exported)
 │   ├── director_pack.py           # .mmxpack.zip generator (preset single source of truth)
 │   ├── shot_merge.py              # strict merging + same-scene dolly removal
 │   ├── check_locks.py             # nine-item project-lock evidence check
@@ -157,22 +158,24 @@ xiaoneng-duanju/
 
 | Stage | Dependency |
 | --- | --- |
-| Pipeline orchestration | WorkBuddy + this skill (pure Python scripts, no API keys) |
+| Pipeline orchestration | Any agent supporting SKILL.md + this skill (pure Python 3 stdlib scripts, no API keys) |
+| Export before video generation | ComfyUI + **xiaoneng-director** plugin (drop into `ComfyUI/custom_nodes/` and restart ComfyUI; portable across machines) |
 | Asset images | ComfyUI + Qwen Image 2.1 |
 | Reference audio | ComfyUI + Qwen3-TTS VoiceDesign |
-| Video generation | **xiaoneng-director V9.0** (MiniMax H3 V8 Ref2VA) |
+| Video generation | **xiaoneng-director v0.44.29** (MiniMax H3 V8 Ref2VA) |
 | Frame grid | 24 FPS, 4s to resolution-tier cap (0.5–0.9MP) story-driven, frame counts aligned to `17k+5` |
 
 ---
 
 ## Recent Version Highlights
 
+- **v1.7.1** (2027-01-02): H3 feed is **English-only for export** (`D.H3_EN` written directly by this skill, no post-compilation in the director console; Chinese reference is for reading/QC only); the workbench is now six tabs, with `t5 H3 Bilingual (English Left · Chinese Right)` showing each segment side by side and exporting only the left English column; rules and example docs aligned; companion plugin fixes H3 stray speech on non-dialogue spans and burned-in subtitles (see director CHANGELOG).
 - **v1.7.0** (2027-01-02): V9 rule base + seven-product pipeline (see "Current version" above); six-pass word-root cleaning (pass 6 removes text carriers) and diagnosis codes D26a/D26b.
 - **v1.6.63** (2026-12-20): three capabilities adopted from the open-source forest-laoli-h3 project, all adapted to Chinese body text with no regression to existing rules:
   - `references/director-prethinking.md` — director pre-thinking before scripting/storyboarding (physical container check, shootability translation, framing-driven blocking, five-step director decisions, stage state card, self-check three questions).
-  - `references/word-root-cleaning.md` — word-root cleaning discipline (H3 renders by word roots; eight forbidden-root classes + nine rewrite formulas + five-pass cleaning; suppression sentences such as lip-lock / closed-mouth / voiceover / headcount anchor / subtitle / time-window are exempt).
+  - `references/word-root-cleaning.md` — word-root cleaning discipline (H3 renders by word roots; nine forbidden-root classes + nine rewrite formulas + six-pass cleaning; suppression sentences such as lip-lock / closed-mouth / voiceover / headcount anchor / subtitle / time-window are exempt).
   - `references/diagnose.md` — bad-frame reverse diagnosis (D01–D50 codes + four-dimension stuck-generation tree + script-fault vs render-side responsibility split).
-  - All three are authoring/diagnosis discipline, not validate hard gates; no change to the eight-product format or the locked eight-tab workboard.
+  - All three are authoring/diagnosis discipline, not validate hard gates; no change to the seven-artifact format or the locked workbench structure (six tabs, t5 English/Chinese side by side, English-only export).
 - **v1.6.62**: fixed two latent bugs exposed by the 0.9MP re-edit (single-shot tail-cue placement; director-pack resolution hard-coded to 0.5).
 - **v1.6.61**: resolution-linked segment duration (0.9→8s … 0.5→14s) + shots-before-storyboarding,剧情-driven multi-shot merging.
 - **v1.6.60**: workboard default inter-segment guidance set to 39 frames (legal 1/5/22/39/56).

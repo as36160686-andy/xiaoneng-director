@@ -85,11 +85,11 @@ LOOK_PHASE = {
 
 ## H3 参考图生视频口径（用户既有口径）
 
-- 看板投喂原文六段式：`subject_definitions` / `summary` / `retention_analysis` / `detailed_description` / `overall_soundscape` / `non_diegetic_music`（无 `duration_seconds:` / `Reference assets:`）。05 中文对照与 06 英文投喂同六段、同全局占位符编号；06 正文由 skill 直接撰写进 `data.py::H3_EN`，`build.py` / `build_board.py::t6` 逐字输出，不经导演台 `/compile-en` 后期编译、不留英文骨架占位，缺号直接报错/FAIL。
-- 看板 UI：七标签固定 + 固定导航仅内容滚动 + 深浅主题切换（头部 `themeBtn` / localStorage key `duanju-theme` / head 前置脚本无闪烁初始化）；标签名与顺序不得改，详见 `SKILL.md` §3.1。
-- 定义行 `<Subject N>={名}：{描述}（来自 <Picture N>）`，角色附 `音色：…`；正文 `<Subject N>（SN）` x==N + `<d>[Chinese]…</d>`。N=资产图全局号（图1..图30，全片一致，不再每镜重排），单镜≤9；参考音频 `<audio N>` 的 N=音色资产号+1 全局号（跨镜一致，单镜≤3）。详见 `prompt-formats.md` 第二节。
+- 看板投喂原文六段式：`subject_definitions` / `summary` / `retention_analysis` / `detailed_description` / `overall_soundscape` / `non_diegetic_music`（无 `duration_seconds:` / `Reference assets:`）。05 中文对照与 06 英文投喂同六段、同全局占位符编号；06 正文由 skill 直接撰写进 `data.py::H3_EN`，`build.py` / `build_board.py` `t5` 并排左栏 `.card.h3-en` 逐字输出，不经导演台 `/compile-en` 后期编译、不留英文骨架占位，缺号直接报错/FAIL。**06 英文是导出视频生成的唯一投喂版；右栏中文仅供阅读，不导出。**
+- 看板 UI：六标签固定 `t0..t5`（`t5` 为 H3 中英并排对照：左英右中、同段一一对应、仅左栏英文导出）+ 固定导航仅内容滚动 + 深浅主题切换（头部 `themeBtn` / localStorage key `duanju-theme` / head 前置脚本无闪烁初始化）；标签名与顺序不得改，详见 `SKILL.md` §3.1。
+- 定义行 `<Subject N>={名}（来自 <Picture N>）。`，角色只附 `参考音频 <audio N>（仅作为声音参考）。`（v1.6.43/44：不写外观描述、不写 `音色：…`）；正文 `<Subject N>（SN）` x==N + `<d>[Chinese]…</d>`。N=资产图全局号（图1..图30，全片一致，不再每镜重排），单镜≤9；参考音频 `<audio N>` 的 N=音色资产号+1 全局号（跨镜一致，单镜≤3），只在 `subject_definitions` 声明。详见 `prompt-formats.md` 第二节。
 - 构建完成后看板头部「导出导演包」把每镜提示词/时长/全局素材槽与资产图本体写成 `.mmxpack.zip`（公共参数启用、最多 30 槽），导入导演台即完成分镜创建与时间设置，公共池资产图直接挂好，只剩参考音频按需上传。
-- **段级引导原则（v1.6.30）**：每段 `continuityFromPrev` 写显式布尔，与 `shot_guide(s)` 共用判定——首镜、换人镜、换场景镜一律 `false`，只有同人物同场景连续镜才 `true`。不要留 `null`（导演台把 null 视为默认开启，会把上一场景画面 pin 进换场镜）。帧数 `continuityOverlapFrames` 是全局档（交付默认 39）。
+- **段级引导原则（v1.6.55）**：每段 `continuityFromPrev` 写显式布尔，与 `shot_guide(s)` 共用判定——首镜、换人镜、换场景镜一律 `false`，只有**同场景连续且人物连续（同人物集合，或人物↔空镜切换）**才 `true`。不要留 `null`（导演台把 null 视为默认开启，会把上一场景画面 pin 进换场镜）。帧数 `continuityOverlapFrames` 是全局档（交付默认 39）。
 - 时长 4–分辨率档上限按剧情动态（0.5–0.9MP 定档，见 SKILL.md 1a）。
 
 ## 端到端验证建议

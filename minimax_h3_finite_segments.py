@@ -1489,12 +1489,20 @@ def _parse_segment_prompts(value: str) -> list[str]:
 
 def _inject_continuity_instruction(prompt: str, overlap_frames: int) -> tuple[str, bool]:
     duration = overlap_frames / H3_FPS
-    instruction = (
-        f" The opening 00:00.000-00:{duration:06.3f} is a carried latent continuation "
-        "from the preceding segment. Describe this opening as the preceding segment's "
-        "final shot, preserving character positions, environment, motion, camera path, "
-        "lighting, color, and sound before introducing new action."
-    )
+    body = re.sub(r"<d>.*?</d>", "", prompt or "", flags=re.S)
+    # 中文投喂稿注入中文段缝指令，避免中英混排导致 H3 词根冲突
+    if len(re.findall(r"[\u4e00-\u9fff]", body)) > 20:
+        instruction = (
+            f" 开头 00:00.000-00:{duration:06.3f} 承接前一段最后一镜的潜在画面，"
+            "延续人物站位、环境、运动、机位轨迹、光线、色调与声音，再引入新动作。"
+        )
+    else:
+        instruction = (
+            f" The opening 00:00.000-00:{duration:06.3f} is a carried latent continuation "
+            "from the preceding segment. Describe this opening as the preceding segment's "
+            "final shot, preserving character positions, environment, motion, camera path, "
+            "lighting, color, and sound before introducing new action."
+        )
     for field in ("integrated_multimodal_description:", "detailed_description:"):
         field_index = prompt.find(field)
         if field_index < 0:

@@ -196,6 +196,22 @@ def _scan() -> list[dict]:
     return out
 
 
+def _wav_rms(path: Path) -> float:
+    """16k 单声道 s16le WAV 的归一化 RMS，用于判断 VAD 全滤是否误杀。"""
+    import array  # noqa: PLC0415
+    import wave  # noqa: PLC0415
+    try:
+        with wave.open(str(path), "rb") as wf:
+            raw = wf.readframes(wf.getnframes())
+        arr = array.array("h")
+        arr.frombytes(raw[:len(raw) - len(raw) % 2])
+        if not arr:
+            return 0.0
+        return (sum(int(x) * int(x) for x in arr) / len(arr)) ** 0.5 / 32768.0
+    except Exception:  # pragma: no cover
+        return 0.0
+
+
 @PromptServer.instance.routes.get("/xiaoneng-director/edit/list")
 async def xnd_edit_list(_request: web.Request) -> web.Response:
     try:
@@ -423,13 +439,56 @@ async def xnd_edit_wave(request: web.Request) -> web.Response:
         return web.json_response({"ok": False, "error": str(exc)}, status=500)
 
 
-# 滤镜预设 → ffmpeg eq/colorchannelmixer 表达式（与前端 FILTERS 对应）
+# 滤镜预设 → ffmpeg eq/colorbalance/colorchannelmixer/vignette 表达式（与前端 FILTERS 对应）
 _EQ = {
     "bw": "eq=saturation=0",
     "sepia": "colorchannelmixer=.393:.769:.189:0:.349:.686:.168:0:.272:.534:.131",
     "vivid": "eq=saturation=1.4:contrast=1.1",
     "night": "eq=brightness=-0.08:saturation=0.8",
+    "hk_film": ("eq=contrast=1.14:saturation=1.22:brightness=0.02,"
+                "colorbalance=rs=0.06:gs=0.01:bs=-0.06:rm=0.04:gm=0.02:bm=-0.03,"
+                "rh=0.08:gh=0.02:bh=-0.08,vignette=PI/5"),
+    "shaw": ("eq=contrast=1.22:saturation=1.38:brightness=0.02,"
+             "colorbalance=rs=0.10:gs=0.03:bs=-0.10:rm=0.06:gm=0.02:bm=-0.06,"
+             "rh=0.12:gh=0.04:bh=-0.10,vignette=PI/4.5"),
+    "wong": ("eq=contrast=1.18:saturation=1.32:brightness=-0.10,"
+             "colorbalance=rs=0.05:gs=-0.02:bs=0.09:rm=0.03:gm=0.01:bm=0.05,"
+             "rh=0.06:gh=0.01:bh=0.09,vignette=PI/4.8"),
+    "zhang": ("eq=contrast=1.22:saturation=1.55:brightness=0.03,"
+              "colorbalance=rs=0.05:gs=0.02:bs=-0.04:rm=0.03:gm=0.01:bm=-0.02"),
+    "film_retro": ("colorchannelmixer=.42:.70:.16:0:.36:.62:.14:0:.28:.48:.11,"
+                   "eq=contrast=.92:saturation=.85:brightness=0.03,vignette=PI/5.5"),
+    "teal_orange": ("eq=contrast=1.12:saturation=1.22,"
+                    "colorbalance=rs=0.08:gs=0.02:bs=-0.09:rm=0.04:gm=0.01:bm=-0.05,"
+                    "rh=0.09:gh=0.02:bh=-0.10,vignette=PI/5"),
+    "noir": "eq=saturation=0:contrast=1.45:brightness=-0.10,vignette=PI/4.5",
+    "cyber": ("eq=contrast=1.22:saturation=1.55:brightness=-0.04,"
+              "colorbalance=rs=0.10:gs=-0.02:bs=0.12:rm=0.05:gm=0.01:bm=0.08,"
+              "rh=0.07:gh=0.00:bh=0.12,vignette=PI/5"),
+    "jp_fresh": "eq=brightness=0.08:contrast=.90:saturation=.92,colorbalance=rs=0.03:gs=0.01:bs=0.02",
+    "western": ("colorchannelmixer=.49:.72:.16:0:.40:.64:.13:0:.30:.50:.12,"
+                "eq=contrast=1.12:saturation=1.10:brightness=0.02,vignette=PI/5"),
+    "suspense": ("eq=brightness=-0.12:contrast=1.20:saturation=.78,"
+                 "colorbalance=rs=-0.05:gs=0.00:bs=0.09:rm=-0.03:bm=0.05,"
+                 "rh=-0.04:bh=0.08,vignette=PI/4.5"),
+    "dream": ("eq=contrast=.88:saturation=1.08:brightness=0.08,"
+              "colorbalance=rs=0.04:gs=0.01:bs=0.04"),
 }
+
+
+def _trans_entry(entry) -> tuple[str, float, float]:
+    """兼容旧格式（字符串 / {name,d}）与新格式（{name,d,delay}）。"""
+    if isinstance(entry, dict):
+        name = str(entry.get("name") or "fade")
+        d = float(entry.get("d") or 0)
+        delay = max(0.0, float(entry.get("delay") or 0))
+    else:
+        name = "fade"
+        d = float(entry or 0)
+        delay = 0.0
+    if name == "none":
+        return "none", 0.0, 0.0
+    return name, max(0.0, d), delay
 
 
 def _srt_text(cues: list[dict]) -> str:
@@ -547,16 +606,13 @@ async def _export_free(videos, audios, subs, trans, filt, ffmpeg):
         prev = segs[k - 1]
         dur_k = cur.get("d", cur.get("dur", 0.0))
         tname, d = "none", 0.0
+        delay = 0.0
         if cur["kind"] == "vclip" and prev["kind"] == "vclip" and cur["ci"] >= 1:
-            entry = trans[cur["ci"] - 1] if cur["ci"] - 1 < len(trans) else None
-            if isinstance(entry, dict):
-                tname = str(entry.get("name") or "fade")
-                d = float(entry.get("d") or 0)
-            else:
-                tname = "fade"
-                d = float(entry or 0)
-            if tname == "none":
-                d = 0.0
+            tname, d, delay = _trans_entry(trans[cur["ci"] - 1] if cur["ci"] - 1 < len(trans) else None)
+        if d > 0 and delay > 0:
+            parts.append(f"[{acc}]tpad=stop_mode=clone:stop_duration={delay:.3f}[tp{k}]")
+            acc = f"tp{k}"
+            cum += delay
         if d > 0:
             offset = max(0.0, cum - d)
             parts.append(f"[{acc}][vs{k}]xfade=transition={tname}:duration={d:.3f}:offset={offset:.3f}[xf{k}]")
@@ -671,15 +727,13 @@ async def xnd_edit_export(request: web.Request) -> web.Response:
         cum = float(videos[0].get("out") or 0) - float(videos[0].get("in") or 0)
         for k in range(1, len(videos)):
             dur_k = max(0.1, float(videos[k].get("out") or 0) - float(videos[k].get("in") or 0))
-            entry = trans[k - 1] if k - 1 < len(trans) else None
-            if isinstance(entry, dict):
-                tname = str(entry.get("name") or "fade")
-                d = float(entry.get("d") or 0)
-            else:
-                tname = "fade"
-                d = float(entry or 0)
-            if tname == "none":
-                d = 0.0
+            tname, d, delay = _trans_entry(trans[k - 1] if k - 1 < len(trans) else None)
+            # 转场延迟：前段画面定格 + 静音保持 delay 秒，再开始转场
+            if d > 0 and delay > 0:
+                parts.append(f"[{acc}]tpad=stop_mode=clone:stop_duration={delay:.3f}[tp{k}]")
+                parts.append(f"[{accA}]apad=pad_dur={delay:.3f}[ap{k}]")
+                acc, accA = f"tp{k}", f"ap{k}"
+                cum += delay
             if d > 0:
                 offset = max(0.0, cum - d)
                 new = f"xf{k}"
@@ -769,12 +823,23 @@ async def xnd_edit_subs_auto(request: web.Request) -> web.Response:
              "text": (s.text or "").strip()}
             for s in segments if (s.text or "").strip()
         ]
+        # Silero VAD 默认阈值 0.5 会把低能量对白/背景音乐整段剔除，导致 0 条字幕；
+        # 非静音音频被全滤时关闭 VAD 重跑一次，避免「自动字幕不能用」。
+        if not cues and _wav_rms(wav) > 0.005:
+            log.warning("xiaoneng-director: VAD filtered all speech from non-silent audio, retry without VAD")
+            segments, info = model.transcribe(str(wav), language=None, vad_filter=False)
+            cues = [
+                {"start": round(float(s.start), 2), "end": round(float(s.end), 2),
+                 "text": (s.text or "").strip()}
+                for s in segments if (s.text or "").strip()
+            ]
     except Exception as exc:
         log.exception("xiaoneng-director: subs-auto asr failed")
         return web.json_response({"ok": False, "error": "语音识别失败：" + str(exc)[:300]}, status=500)
     detected = getattr(info, "language", None)
     translated = False
-    if cues and detected and detected != lang:
+    api_in = body.get("api")
+    if cues and detected and detected != lang and isinstance(api_in, dict) and api_in:
         api = _resolved_llm_api(body.get("api"))
         if str(api.get("baseUrl") or "").strip() and str(api.get("model") or "").strip():
             try:
@@ -884,10 +949,10 @@ def _build_remotion_project(proj: Path, videos: list[dict], audios: list[dict],
     for k in v_sorted:
         item = v_items[k]
         if prev_end is not None and k - 1 < len(trans) and prev_orig_end is not None:
-            entry = trans[k - 1] if isinstance(trans[k - 1], dict) else {}
-            d = float(entry.get("d") or 0)
+            d, delay = (lambda t: (t[1], t[2]))(_trans_entry(trans[k - 1]))
             if d > 0 and orig_start[k] <= prev_orig_end + 0.001:
-                item["start"] = round(max(0.0, prev_end - d), 3)
+                # 延迟：前段保持 delay 秒定格后再进入转场
+                item["start"] = round(max(0.0, prev_end + delay - d), 3)
                 item["fade"] = max(1, int(round(d * fps)))
         prev_end = item["start"] + item["dur"]
         prev_orig_end = orig_start[k] + item["dur"]

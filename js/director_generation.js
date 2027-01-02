@@ -1638,7 +1638,9 @@ export function installGenerationModes({ shell, getDirectorUI }) {
       const seg = { ...old, prompt: item.prompt, images: [], audios: [] };
       const secs = Number.isFinite(item.seconds) && item.seconds > 0 ? item.seconds : null;
       if (secs) {
-        const len = Math.max(5, Math.round(secs * fps));
+        // v0.45.1：按 H3 合法长度 5 + 17*n 对齐（与后端 _aligned_h3_length 一致），
+        // 避免中文板导入帧数与引擎重对齐后错位、段缝引导帧失配。
+        const len = Math.max(5, 5 + 17 * Math.max(0, Math.round((secs * fps - 5) / 17)));
         seg.startFrame = cursor;
         seg.endFrame = cursor + len;
         cursor += len;
@@ -1790,33 +1792,82 @@ export function installGenerationModes({ shell, getDirectorUI }) {
         if (tags.length <= 1 && /两人|双人/.test(b) && !/她|各自|同时|一起|相碰|对坐|并肩/.test(b)) {
           b = b.replace(/双人/g, "单人").replace(/两人/g, "一人");
         }
+        // 同一镜内结构锁去重：build.py 多道门可能叠加同句闭口/静默锁，重述会放大
+        // H3 语音分支对闭口/开口的语义冲突（纯规则，无 LLM）。
+        for (const lock of [
+          "All visible characters keep their lips completely closed throughout this shot.",
+          "Only ambient sound in this segment; all visible characters keep their lips completely closed.",
+          "The final 0.5 seconds hold a steady closing frame; the image stays a clean photographic frame.",
+        ]) {
+          const first = b.indexOf(lock);
+          if (first >= 0) {
+            let from = first + lock.length;
+            for (let pos = b.indexOf(lock, from); pos >= 0; pos = b.indexOf(lock, from)) {
+              b = b.slice(0, pos) + b.slice(pos + lock.length);
+              from = pos;
+            }
+          }
+        }
         return b;
       };
       next.forEach((seg) => {
         let p = String(seg.prompt || "");
-        p = p.replace(/<Subject (\d+)>(（(?!人声 )[^）]{1,16}）)/g, "<Subject $1>");
-        p = p.replace(/<Subject (\d+)\((S\d+)\)/g, "<Subject $1>");
-        // v0.45.0 词根级清洗：H3 对中文词根极敏感，「台词/口型/说话/静默/字幕」
-        // 等工程指令会被画进画面（实测烧录字幕「明角过年我就回家」）。
-        // 删除这些中文指令，只保留 <Subject N> / <Picture N> / <audio N> / <d> 结构。
-        p = p.replace(/人声时段\s*[\d:.]+\s*至\s*[\d:.]+\s*[，,]?\s*其余时间画面安静[。.]?/g, "");
-        p = p.replace(/台词时段\s*[\d:.]+\s*至\s*[\d:.]+\s*[，,]?\s*其余时间画面安静[。.]?/g, "");
-        p = p.replace(/<Subject (\d+)>严格对口型（lip-sync）[；;]?/g, "");
-        p = p.replace(/<Subject (\d+)>严格对口型[；;]?/g, "");
+        // v0.45.1 中文链路对齐英文直出规则（D.H3_EN / h3-prompt-writing）：
+        // <d> 外把结构锁规范化为官方英文句式（发声时间窗、说话人+音色绑定、
+        // 口型跟随、闭口/静默、末镜定格纯摄影画面），中文叙事描述与 <d> 台词保留原文。
+        // 不再整段删除 build.py:799-849 / validate.py:494-505 建立的防串话锁：
+        // v0.45.0 全删导致「<d> 前最后提到的主体」被 H3 误派台词（乱说话）、
+        // 静音段无闭口锁、无段尾定格句（分镜衔接差/一帧混乱）。
+        // 烧字幕真正诱因是亮屏手机与说话同框 + 否定词根，故同时剥离否定词根并补正面定格句。
+        p = p.replace(/<Subject (\d+)>(（(?!人声 |S\d+）)[^）]{1,16}）)/g, "<Subject $1>");
+        p = p.replace(/<Subject (\d+)>\s*[（(](S\d+)[）)]/g, "<Subject $1> ($2)");
+        p = p.replace(/人声时段\s*([\d:.]+)\s*至\s*([\d:.]+)\s*[，,]?\s*其余时间画面安静[。.]?/g,
+          "Vocal window $1 to $2, the rest of the shot quiet.");
+        p = p.replace(/台词时段\s*([\d:.]+)\s*至\s*([\d:.]+)\s*[，,]?\s*其余时间画面安静[。.]?/g,
+          "Vocal window $1 to $2, the rest of the shot quiet.");
+        p = p.replace(/人声静默\s*([\d:.]+)\s*至\s*([\d:.]+)\s*[，,]?\s*画面安静[。.]?/g,
+          "From $1 to $2, only ambient sound; all visible characters keep their lips completely closed.");
+        p = p.replace(/<Subject (\d+)>\s*严格对口型（lip-sync）[；;]?/g,
+          "<Subject $1> speaks with mouth movement precisely matched to this voice;");
+        p = p.replace(/<Subject (\d+)>\s*严格对口型[；;]?/g,
+          "<Subject $1> speaks with mouth movement precisely matched to this voice;");
+        p = p.replace(/画面中的([^，,；;。]+)保持闭口[，,]只做(?:倾听与表情反应|倾听反应)[；;]?/g,
+          "while $1 keeps lips completely closed and only listens and reacts;");
+        p = p.replace(/口型锁定[：:]画面中人物保持闭口[，,]不做说话或口型动作[。.]?/g,
+          "All visible characters keep their lips completely closed throughout this shot.");
+        p = p.replace(/本段没有台词[，,]画面中没有人开口[，,]只保留环境声[。.]?/g,
+          "Only ambient sound in this segment; all visible characters keep their lips completely closed.");
+        p = p.replace(/画外旁白不出镜[、,]不做口型[；;]?/g,
+          "Off-screen voiceover, not visible on camera, lips remain completely closed;");
+        p = p.replace(/<Subject (\d+)>\s*（人声\s*(<audio \d+>)）\s*开口说话[，,]对口型[：:]/g,
+          "<Subject $1> (voice $2) speaks with mouth movement precisely matched to this voice:");
+        p = p.replace(/<Subject (\d+)>\s*\((<audio \d+>)\)\s*开口说话[，,]对口型[：:]/g,
+          "<Subject $1> (voice $2) speaks with mouth movement precisely matched to this voice:");
+        p = p.replace(/<Subject (\d+)>\s*开口说话[，,]对口型[：:]/g,
+          "<Subject $1> speaks with mouth movement precisely matched to this voice:");
+        p = p.replace(/旁白（人声\s*(<audio \d+>)）\s*开口说话[，,]对口型[：:]/g,
+          "says in an off-screen voiceover (voice $1):");
         p = p.replace(/声音仅驱动口型[，,]画面保持纯摄影影像[。.]?/g, "");
         p = p.replace(/台词仅驱动口型[，,]画面(?:不显示任何文字|保持纯摄影影像)[。.]?/g, "");
-        p = p.replace(/本段没有台词[，,]画面中没有人开口[，,]只保留环境声[。.]?/g, "");
-        p = p.replace(/口型锁定[：:]画面中人物保持闭口[，,]不做说话或口型动作[。.]?/g, "");
-        // 保留 <audio N> 全局占位符（段槽与后端编码靠它锚定），只删中文说话指令词根。
-        p = p.replace(/<Subject (\d+)>\s*（人声\s*(<audio \d+>)）\s*开口说话[，,]对口型[：:]/g, "<Subject $1> $2");
-        p = p.replace(/<Subject (\d+)>\s*\((<audio \d+>)\)\s*开口说话[，,]对口型[：:]/g, "<Subject $1> $2");
-        p = p.replace(/<Subject (\d+)>\s*开口说话[，,]对口型[：:]/g, "<Subject $1>");
+        p = p.replace(/末\s*0\.5\s*秒画面定格收势[。.]?/g,
+          "The final 0.5 seconds hold a steady closing frame; the image stays a clean photographic frame.");
+        // 否定词根会被 H3 当成画面元素渲染（「不卡通、不游戏CG」→ 画出卡通/CG），剥除否定分句
+        p = p.replace(/[；;]\s*不[^，,。;；]{1,20}(?:[、,][^，,。;；]{1,20})?(?=[。.]|$)/g, "");
         p = p.replace(/（仅作为声音参考）/g, "");
         p = p.replace(/参考音频仅取声音特征[。.]?/g, "");
         p = p.replace(/，仅作为声音参考，不复制原声音内容/g, "");
         p = p.replace(/：reference\s*-\s*仅作为声音参考[，,]?不复制原声音内容[。.]?/g, "");
         const persons = personsOf(p);
         p = p.split(/\n(?=\[Shot \d+\])/).map((b) => cleanShotBlock(b, persons)).join("\n");
+        // v0.45.2 静默开场兜底（纯规则，无 LLM）：旧中文稿缺「人声静默」声明时，
+        // 按首个 Vocal window 起点在 [Shot 1] 后插入显式无声锚，阻止 H3 从 t=0 驱动口型。
+        if (/<d>/.test(p) && !/From \d{2}:\d{2}\.\d{3} to \d{2}:\d{2}\.\d{3}, only ambient sound/.test(p)) {
+          const firstWin = /Vocal window\s+([\d:.]+)\s+to\s+/.exec(p);
+          const start = firstWin ? firstWin[1] : "00:05.000";
+          p = p.replace(/(\[Shot 1\][^\n]*)/,
+            `$1 From 00:00.000 to ${start}, only ambient sound; all visible characters keep their lips completely closed.`);
+          p = p.replace("All visible characters keep their lips completely closed throughout this shot.  From", "From");
+        }
         seg.prompt = p;
       });
       const numKey = (name) => {
