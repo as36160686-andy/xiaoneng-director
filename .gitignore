@@ -37,5 +37,6 @@ _bak_*/
 *.bak-*
 _jobs_*.json
 
-# Vendored third-party nodes (present on disk, not part of the released source)
-vendor_nodes/
+# Vendored third-party nodes ship as source with the repository; large model
+# weights stay out (*.pth is matched by the global rule above, e.g. the RIFE
+# frame-interpolation checkpoint auto-downloads on first use).

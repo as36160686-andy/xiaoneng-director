@@ -131,6 +131,7 @@ git clone https://github.com/as36160686-andy/xiaoneng-director.git
 
 After restarting ComfyUI, search for `MiniMax H3`.
 
+- **Bundled nodes work out of the box**: the moss image / Qwen3-TTS voice / IndexTTS2 voice-clone / RIFE frame-interpolation / video-merge node sources live in `vendor_nodes/` and ship with the repository — no extra install needed. Only the RIFE weight `rife49.pth` (~20MB) is not committed — it auto-downloads on first use (or copy it from upstream comfyui-frame-interpolation).
 - The two-stage runtime is bundled; **do not** install `comfyui-SelfLift` separately. Two-stage sampling still requires a compatible H3 latent upscaler weight in `ComfyUI/models/latent_upscale_models/`.
 - Tela acceleration needs a runtime library: Windows x64 prebuilt package and Linux source-build instructions are on the official [tela](https://github.com/sfumato-ai/tela) releases page; large binaries are not committed to the repo — place them at `tela_runtime/director/tela.dll` and restart. Use `TELA_VRAM_BUDGET` to cap VRAM; `TIMELINE_DIRECTOR_DISABLE_TELA=1` forces native sampling for comparison.
 - The source-code UI is English; Simplified Chinese is provided through ComfyUI's official localization system — restart or refresh the frontend after switching language.

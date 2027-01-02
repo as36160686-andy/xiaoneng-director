@@ -13,6 +13,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 - **生成的成片实时进插帧放大「素材视频」栏（用户报：视频生成完成后素材加载区没有新片）**：成片归类只在切模块/手动刷新/打开项目时由 `refreshResults` 按 `/history` 来源补挂，生成完成的当场不进栏；独立工作台（iframe）生成的成片写进 localStorage 后本页也从不重读。现补两条实时通路：① 视频生成模块 `runGeneration` 完成时对成片立即 `pushSourceVideo`（进素材栏并从生成结果摘除，批次记录改用其返回的新产物，避免成片被误记为 0 个结果）；② 视频生成页监听 `storage` 事件，独立工作台跨上下文写入 `xnd.gen.sourceVideos.v1` / `xnd.gen.finalVideos.v1` 时实时并入本页素材列表并重绘。
 - **README_CN 残留两处 `tela_handoff.patch` 死链**（补丁文件已在 v0.44.28 随仓库精简移除）：自行编译说明改为指向上游发布页，并注明大二进制不入库、缺兼容运行时库时自动回退 ComfyUI 原生采样。
 
+### Added
+
+- **vendor_nodes 内置节点源码随仓库分发（可移植性收尾）**：moss 生图（spectrum_moss）、Krea 图像编辑、Qwen3-TTS、RIFE 插帧放大（frame_interpolation）、视频合并/切片（xb_toolbox）、IndexTTS2 音色克隆（easy_indextts2，含随包资源 `bst.t7`）共 232 个源文件入库，`git clone` 安装即为完整功能；大模型权重（`rife49.pth` 等）仍不入库，RIFE 权重缺失时经 `load_file_from_github_release` 首次使用自动下载。同步清理 6 个 `.ipynb_checkpoints` 冗余文件。
+
 ## [0.44.29] - 2027-01-02
 
 ### Changed

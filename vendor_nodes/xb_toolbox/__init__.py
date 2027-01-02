@@ -1,0 +1,7 @@
+"""Vendored minimal subset of XB-ToolBox for xiaoneng-director."""
+from .nodes.video import NODE_CLASS_MAPPINGS as _VIDEO_NODES, NODE_DISPLAY_NAME_MAPPINGS as _VIDEO_NAMES
+
+NODE_CLASS_MAPPINGS = dict(_VIDEO_NODES)
+NODE_DISPLAY_NAME_MAPPINGS = dict(_VIDEO_NAMES)
+
+__all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]
