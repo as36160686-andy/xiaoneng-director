@@ -32,8 +32,6 @@
 2. 把随包工作流 `example_workflows/0.MiniMax H3导演台.json` 拖进 ComfyUI（或搜索 `MiniMax H3` 自建）。
 3. 拖入参考图 / 视频 / 音频 → 设定 GEN 区间 → 运行。详见下方[基本使用](#基本使用)。
 
-**一键启动（可选）**：双击 `launcher/启动小能导演台.vbs`。启动器在 ComfyUI 目录树内时自动向上寻找 `.venv` / `python_embeded`，零配置；单独放在别处时，把 `launcher/config.example.json` 复制为 `config.json` 填写 `comfy_root` 与 `python_exe`（见 [launcher/README.md](launcher/README.md)）。
-
 **可选增强（缺失均自动降级，不阻断任何功能）：**
 
 | 文件 | 放置位置 | 作用 |

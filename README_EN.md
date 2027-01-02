@@ -30,8 +30,6 @@ A ComfyUI custom node pack that concentrates reference videos, paired source aud
 2. Drag the bundled workflow `example_workflows/0.MiniMax H3导演台.json` into ComfyUI (or search for `MiniMax H3` and build one yourself).
 3. Drag reference images / videos / audio onto the timeline → set the GEN range → run. See [Basic Usage](#basic-usage) below.
 
-**One-click launch (optional)**: double-click `launcher/启动小能导演台.vbs`. Inside the ComfyUI tree it auto-detects `.venv` / `python_embeded` with zero config; elsewhere copy `config.example.json` → `config.json` and fill in `comfy_root` / `python_exe` (see [launcher/README.md](launcher/README.md)).
-
 **Optional enhancements (all degrade gracefully when missing):** `taeh3.safetensors` → `models/vae_approx/` (hi-res live preview); H3 latent upscaler → `models/latent_upscale_models/` (two-stage second pass); Tela runtime → acceleration; copy `skills/xiaoneng-duanju/` to `~/.dsh/skills/` for DSH agent-driven generation.
 
 ---

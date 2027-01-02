@@ -6,6 +6,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 
 ## [Unreleased]
 
+## [0.44.28] - 2027-01-02
+
+### Removed
+
+- **精简仓库，移除与当前功能无关的部分**（功能零变化，插件仍由 ComfyUI 正常加载）：
+  - `launcher/` 整目录——一键启动器（含 PyInstaller 便携版产物）已弃用，用户直接用 ComfyUI 加载插件；`tests/smoke_standalone.py` 对启动器的检查本就有缺失自动跳过逻辑，不受影响。
+  - `CHANGELOG_4FIX.md`、`CHANGELOG_ENGINE_6FIX.md`——2026-12-21 的历史修复说明散页，内容早已并入主 `CHANGELOG.md`。
+  - `tela_handoff.patch`——Tela 加速补丁的中间产物，代码已全部合入 `tela_handoff.py`。
+  - 三份 README 同步移除「一键启动」段落；`.gitignore` 移除已无意义的 launcher 构建产物条目（保留 `vendor_nodes/`，该包是磁盘上存在、不随源码发布的第三方节点）。
+
 ## [0.44.27] - 2027-01-02
 
 ### Changed
