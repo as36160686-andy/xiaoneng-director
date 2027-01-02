@@ -167,7 +167,7 @@ git clone https://github.com/as36160686-andy/xiaoneng-director.git
 
 重启 ComfyUI 后搜索 `MiniMax H3`。
 
-- **内置节点开箱即用**：moss 生图 / Qwen3-TTS 音色 / IndexTTS2 音色克隆 / RIFE 插帧放大 / 视频合并等随包源码位于 `vendor_nodes/`，已随仓库分发，无需单独安装；仅 RIFE 权重 `rife49.pth`（约 20MB）不入库——缺失时首次使用会自动联网下载（也可从上游 comfyui-frame-interpolation 复制）。
+- **内置节点开箱即用**：moss 生图 / Qwen3-TTS 音色 / IndexTTS2 音色克隆 / RIFE 插帧放大 / 视频合并等随包源码位于 `vendor_nodes/`，已随仓库分发，无需单独安装；RIFE 权重 `rife49.pth`（约 20MB）也已入库，`git clone` 后无需联网补权重（若克隆自旧版本，首次使用会自动联网下载）。
 - 两阶段运行时已内置，**不要**另行安装 `comfyui-SelfLift`；两阶段采样仍需在 `ComfyUI/models/latent_upscale_models/` 放置兼容的 H3 latent upscaler 权重。
 - Tela 加速需要运行时库：Windows x64 预编译包与 Linux 源码构建说明见 [tela](https://github.com/sfumato-ai/tela) 官方发布页；大二进制不入库，放到 `tela_runtime/director/tela.dll` 后重启。用 `TELA_VRAM_BUDGET` 限制显存，`TIMELINE_DIRECTOR_DISABLE_TELA=1` 强制原生采样做对比。
 - 源码 UI 为英文，简体中文通过 ComfyUI 官方本地化系统提供，切换语言后需重启或刷新前端。

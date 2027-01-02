@@ -15,7 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Thi
 
 ### Added
 
-- **vendor_nodes 内置节点源码随仓库分发（可移植性收尾）**：moss 生图（spectrum_moss）、Krea 图像编辑、Qwen3-TTS、RIFE 插帧放大（frame_interpolation）、视频合并/切片（xb_toolbox）、IndexTTS2 音色克隆（easy_indextts2，含随包资源 `bst.t7`）共 232 个源文件入库，`git clone` 安装即为完整功能；大模型权重（`rife49.pth` 等）仍不入库，RIFE 权重缺失时经 `load_file_from_github_release` 首次使用自动下载。同步清理 6 个 `.ipynb_checkpoints` 冗余文件。
+- **vendor_nodes 内置节点源码随仓库分发（可移植性收尾）**：moss 生图（spectrum_moss）、Krea 图像编辑、Qwen3-TTS、RIFE 插帧放大（frame_interpolation）、视频合并/切片（xb_toolbox）、IndexTTS2 音色克隆（easy_indextts2，含随包资源 `bst.t7`）共 232 个源文件入库，RIFE 插帧权重 `rife49.pth`（20MB，未超 GitHub 单文件 100MB 上限）亦强制入库——`git clone` 安装即为完整功能、无需联网补权重；RIFE 权重缺失时仍保留经 `load_file_from_github_release` 首次使用自动下载的兜底。同步清理 6 个 `.ipynb_checkpoints` 冗余文件。
 
 ## [0.44.29] - 2027-01-02
 
