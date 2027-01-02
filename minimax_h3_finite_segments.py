@@ -36,6 +36,7 @@ from .minimax_h3_timeline_director import (
     TimelinePlan,
     _require_timeline_plan,
     _timeline_for_prompt_index,
+    _omit_silent_segment_ref_audio,
     _apply_h3_guides,
     _audio_mode,
     _decode_audio,
@@ -47,6 +48,21 @@ H3_FPS = 24
 FiniteSegmentPlan = io.Custom("MINIMAX_H3_FINITE_SEGMENT_PLAN")
 FiniteLoopState = io.Custom("MINIMAX_H3_FINITE_LOOP_STATE")
 SEGMENT_CACHE_FOLDER = "minimax_h3_segment_cache"
+
+
+def _push_info(stage_label: str, msg: str) -> None:
+    """Best-effort informational event (phase="info") for the frontend.
+
+    2026-12-29: skip warnings / selection-run summaries happen during graph
+    construction, long before any sampling progress event fires; without these
+    the panel stays silent through that stretch and the run looks dead.
+    Never raises — a missing stage_state module must not break graph building.
+    """
+    try:
+        from . import stage_state as _ss
+        _ss.push_info(stage_label, msg)
+    except Exception:
+        pass
 
 
 def _segment_cache_dir() -> Path:
@@ -1025,6 +1041,14 @@ class MiniMaxH3SegmentProgress(io.ComfyNode):
                 payload["step_total"] = 0
             except Exception:
                 pass
+        # 2026-12-29：段进度也入事件环——此前只走 WS，嵌入代理环境里 WS 丢事件
+        # 时「第 N/M 段」进度在两个界面上都静止；入环后补漏轮询可还原。
+        # 放在 finish 字段补齐之后，保证 done 事件带完整 stage 信息。
+        try:
+            from . import stage_state as _ss
+            _ss.push_event(payload)
+        except Exception:
+            pass
         try:
             from server import PromptServer
             srv = PromptServer.instance
@@ -1489,6 +1513,7 @@ def _plan_for_segment(plan, segment_number: int):
     timeline, selected, configured_count = _timeline_for_prompt_index(
         source["timeline"], segment_number
     )
+    _omit_silent_segment_ref_audio(timeline, segment_number)
     result = copy.deepcopy(source)
     result["timeline"] = timeline
     result["prompt_index"] = selected
@@ -1674,6 +1699,28 @@ def resolve_engine_force(finite: dict) -> str:
     return value if value in ("tela", "comfyui") else "auto"
 
 
+def engine_auto_prefer() -> str:
+    """Auto-mode preferred engine, read from launcher/config.standalone.json.
+
+    Default ``comfyui`` (measured faster on this 8 GiB host); set
+    ``engine_auto_prefer`` to ``"tela"`` in that config to prefer Tela in auto mode.
+    """
+    try:
+        from pathlib import Path as _Path
+        import json as _json
+        _cfg = _Path(__file__).resolve().parents[1] / "launcher" / "config.standalone.json"
+        _val = str(_json.loads(_cfg.read_text(encoding="utf-8")).get("engine_auto_prefer", "comfyui")).strip().lower()
+        return _val if _val in ("tela", "comfyui") else "comfyui"
+    except Exception:
+        return "comfyui"
+
+
+def engine_allows_tela(engine_force: str) -> bool:
+    """Whether the chosen engine may dispatch to Tela; auto follows config."""
+    _ef = str(engine_force).strip().lower()
+    return _ef == "tela" or (_ef == "auto" and engine_auto_prefer() == "tela")
+
+
 # ComfyUI-only accelerator stack. These three patches are applied in Python
 # inside this plugin (comfyui_accelerators.py) so the canvas carries no
 # external accelerator nodes at all. Tela executes the model in its own C++
@@ -1706,11 +1753,10 @@ _COMFI_ACCEL_BLOCK_SPARSE = {
 def accelerators_enabled_for_engine(engine_force: str) -> bool:
     """Accelerator nodes run only when the user explicitly picks ComfyUI.
 
-    ``auto`` keeps the model clean so Tela remains eligible; if auto later
-    falls back at runtime, sampling still works, just without these Python
-    accelerators. Explicit ``tela`` obviously skips them too.
+    ``auto`` follows launcher/config.standalone.json:engine_auto_prefer
+    (default comfyui → accelerators enabled); ``tela`` skips them.
     """
-    return str(engine_force).strip().lower() == "comfyui"
+    return not engine_allows_tela(engine_force)
 
 
 # ---------------------------------------------------------------------------
@@ -3215,6 +3261,10 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                         f"    处置：① 勾选本段后重跑；或 ② 先全选跑一次让缓存落盘。\n",
                         flush=True,
                     )
+                    _push_info(
+                        "跳段警告",
+                        f"Segment {number}/{finite['segment_count']} 未勾选且无可用缓存 → 本段被跳过，不进成片",
+                    )
                     continue
             # 成片拼接序号：跳过的段不占位置，确保剩余段首尾相接、裁头/续接正确。
             compose_index = len(composed_indices)
@@ -3266,7 +3316,7 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                 # 放在采样之前而非之后，采样耗时期间 GEN N 会持续亮起，直到下一段。
                 # engine 给出构图期的引擎预判，运行时真正的引擎由采样节点再广播纠正。
                 progress_engine = (
-                    "comfyui" if engine_force == "comfyui"
+                    "comfyui" if not engine_allows_tela(engine_force)
                     else ("tela" if (second_pass or can_use_tela_single_stage(model, sampler, sigmas))
                           else "comfyui")
                 )
@@ -3294,7 +3344,7 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                         live_preview_every=max(1, int(live_preview_every)),
                         stage_segment=number, stage_total=int(finite["segment_count"]),
                     )
-                elif engine_force != "comfyui" and can_use_tela_single_stage(model, sampler, sigmas):
+                elif engine_allows_tela(engine_force) and can_use_tela_single_stage(model, sampler, sigmas):
                     sampled = graph.node(
                         "MiniMaxH3InternalSampler", id=f"sample_{number}",
                         model=continuation.out(3), positive=continuation.out(0),
@@ -3558,6 +3608,12 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                 f"参与成片 {len(composed_indices)}/{finite['segment_count']} 段"
                 f"（{'AIMixer跳过语义，成片省略跳段' if had_skips else '完整时间线'}）。"
             )
+            _push_info(
+                "选择运行",
+                f"勾选重采样段 {checked_numbers}；缓存填充段 {fill_numbers}；"
+                f"无缓存跳过段 {sorted(skipped_numbers) if had_skips else []}；"
+                f"参与成片 {len(composed_indices)}/{finite['segment_count']} 段",
+            )
             if had_skips:
                 # 汇总报告（AIMixer skipped_no_cache 汇总语义）：把本轮所有被
                 # 跳过的段号集中列出并附处置指引，避免逐段警告被日志冲散后
@@ -3569,6 +3625,12 @@ class MiniMaxH3FiniteSegmentSampler(io.ComfyNode):
                     f"（{len(composed_indices)}/{finite['segment_count']} 段），短于完整时间线。\n"
                     f"    处置：勾选这些段重跑，或先全选跑一次补上缓存。\n",
                     flush=True,
+                )
+                _push_info(
+                    "汇总",
+                    f"本轮跳过段 {sorted(skipped_numbers)}"
+                    f"（共 {len(skipped_numbers)}/{finite['segment_count']} 段未进成片）；"
+                    f"成片只由参与段 {sorted(composed_indices)} 拼接",
                 )
         # 整轮完成进度：串在最终成片链之后（any_input 依赖最终图像/音频），
         # pass-through last_sampled 作为输出之一，确保该节点在全部段完成后执行，

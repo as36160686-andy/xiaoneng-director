@@ -51,6 +51,10 @@ from comfy_extras import nodes_minimax_h3 as h3_nodes
 from comfy_extras.nodes_video import CreateVideo, SaveVideo
 from server import PromptServer
 
+from director_physical_delete import UnsafeDeletePath, delete_file
+
+# Direct English feed authored by xiaoneng-duanju skill; no post-compile.
+
 
 log = logging.getLogger("xiaoneng_director")
 FPS = 24.0
@@ -801,15 +805,17 @@ def _ordered_segment_assets(
 def _merge_indexed_segment_assets(
     common: Any, selected_ids: Any, limit: int, *, skip_locked_audio: bool = False
 ) -> list[Any]:
-    """Merge a segment's material bin into the independent library by slot.
+    """Merge a segment's material bin into the independent library.
 
-    Mirrors AIMixer ``director.plan.merge_indexed_refs``: refs are keyed by slot
-    index and the segment ref wins on conflict.  The independent library's
-    visible upload order defines the common slots; the segment bin's drag order
-    (asset ids) defines the segment slots.  Slots the segment did not occupy
-    keep their independent asset, so ``<Picture N>`` / ``<Audio N>`` stay stable
-    for everything that was not overridden.  An id missing from the library
-    leaves that slot untouched (deleted or stale asset).
+    The independent library's visible upload order defines the common ordinal
+    space addressed by ``<Picture N>`` / ``<Audio N>``.  Segment bins used to
+    override those ordinals by array position; once segments began carrying
+    only their own highlighted assets (e.g. ``[图3]`` for a dormitory shot),
+    positional merging overwrote slot 0 and erased ``图1/林远`` from
+    ``<Picture 1>`` of every later segment.  When an asset carries a board-wide
+    number (``globalIndex`` or the project filename ``图N`` / ``音频N``), land
+    it in the library slot with the same board-wide number instead; assets
+    without a known number keep the legacy positional fallback.
 
     Locked audio never consumes an ``<Audio N>`` ordinal and must stay
     continuous across segments, so its slots are excluded from the merge when
@@ -817,10 +823,12 @@ def _merge_indexed_segment_assets(
     """
     merged = list(common or [])[:limit]
     slots: list[int] = []
+    slot_global: dict[int, int | None] = {}
     for slot, asset in enumerate(merged):
         if skip_locked_audio and isinstance(asset, dict) and _audio_mode(asset) == "locked":
             continue
         slots.append(slot)
+        slot_global[slot] = _asset_global_index(asset)
     # Resolve ids from the full library: a segment bin may legally point at an
     # asset beyond the rendered slot limit and place it into an earlier slot.
     by_id: dict[str, Any] = {}
@@ -829,6 +837,12 @@ def _merge_indexed_segment_assets(
             continue
         if isinstance(asset, dict) and asset.get("id") is not None:
             by_id.setdefault(str(asset["id"]), asset)
+    by_global: dict[int, int] = {}
+    for slot in slots:
+        global_index = slot_global.get(slot)
+        if global_index is not None and global_index not in by_global:
+            by_global[global_index] = slot
+    used_slots: set[int] = set()
     raw_ids = selected_ids if isinstance(selected_ids, list) else []
     for segment_slot, raw_id in enumerate(raw_ids):
         if segment_slot >= len(slots) or segment_slot >= limit:
@@ -836,7 +850,14 @@ def _merge_indexed_segment_assets(
         asset = by_id.get(str(raw_id))
         if asset is None:
             continue
-        merged[slots[segment_slot]] = asset
+        global_index = _asset_global_index(asset)
+        target = by_global.get(global_index) if global_index is not None else None
+        if target is None:
+            target = slots[segment_slot]
+        if target in used_slots:
+            continue
+        used_slots.add(target)
+        merged[target] = asset
     return merged[:limit]
 
 
@@ -927,6 +948,33 @@ def _timeline_for_prompt_index(
     return result, selected_index, segment_count
 
 
+def _omit_silent_segment_ref_audio(timeline: dict[str, Any], selected_segment: Any) -> None:
+    """A silent segment must not encode a standalone voice reference.
+
+    H3's ref_audio branch can speak the sample's literal words (e.g. the TTS
+    placeholder "我是旁白参考音频") even when the prompt has no <d> dialogue.
+    Locked audio tracks are target AV content, not H3 voice references, so keep
+    them untouched.
+    """
+    if selected_segment is None:
+        return
+    segments = (timeline.get("segmentConfig") or {}).get("segments") or []
+    index = int(selected_segment) - 1
+    if not (0 <= index < len(segments)) or not isinstance(segments[index], dict):
+        return
+    prompt = str(segments[index].get("prompt") or "")
+    if "<d>" in prompt and "</d>" in prompt:
+        return
+    original = timeline.get("audios") or []
+    kept = [a for a in original if isinstance(a, dict) and _audio_mode(a) == "locked"]
+    if len(kept) != len(original):
+        log.info(
+            "Segment %d has no <d> dialogue; omitting standalone reference audio (locked tracks kept)",
+            selected_segment,
+        )
+        timeline["audios"] = kept
+
+
 def _create_timeline_plan(
     timeline_data: str, width: Any, height: Any, generation_seconds: Any,
     prompt_index: Any = None,
@@ -936,6 +984,8 @@ def _create_timeline_plan(
     timeline, selected_segment, segment_count = _timeline_for_prompt_index(
         _parse_timeline(timeline_data), prompt_index
     )
+    if selected_segment is not None:
+        _omit_silent_segment_ref_audio(timeline, selected_segment)
     target_width, target_height = int(width), int(height)
     seconds = max(MIN_REF_VIDEO_SECONDS, _float(generation_seconds, 5.0))
     if selected_segment is not None and timeline.get("segmentConfig", {}).get("mode") == "timeline":
@@ -1491,11 +1541,21 @@ def _execute_h3_independent_first(
     # 最长的一段静默耗时（实测约 30 秒）。这里逐步打印，避免用户以为卡死。
     # 注意：ComfyUI 的 root logger 停在 WARNING，info 会被静默丢弃，所以这里
     # 统一用 warning 级别输出（与 self_check.py 的做法一致）。
+    # 2026-12-29: 同样的内容再以信息性事件（phase="info"）推给前端——控制台
+    # 日志用户看不到，面板状态栏才能实时显示「正在编码参考图…」而不是静止。
+    def _push_info(msg: str) -> None:
+        try:
+            from . import stage_state as _ss
+            _ss.push_info("生成准备", msg)
+        except Exception:
+            pass
+
     image_refs = [img for img in (ref_images or {}).values() if img is not None]
     if image_refs:
         log.warning(
             "[xiaoneng_director] 正在编码 %d 张参考图（VAE）…", len(image_refs)
         )
+        _push_info(f"正在编码 {len(image_refs)} 张参考图（VAE，目标 {width}×{height}）…")
     for index, image in enumerate((ref_images or {}).values(), start=1):
         if image is None:
             continue
@@ -1523,6 +1583,7 @@ def _execute_h3_independent_first(
             "[xiaoneng_director] 参考图 %d/%d 已编码为 %dx%d",
             index, len(image_refs), target_width, target_height,
         )
+        _push_info(f"参考图 {index}/{len(image_refs)} 已编码为 {target_width}x{target_height}")
 
     # Standalone references own Audio 1..N.
     for audio in (ref_audios or {}).values():
@@ -1575,6 +1636,7 @@ def _execute_h3_independent_first(
             "latent": video_latent, "audio_latent": audio_latent,
         })
 
+    _push_info("正在编码提示词（Qwen3-VL 文本编码）…")
     log.warning("[xiaoneng_director] 正在编码提示词（Qwen3-VL 文本编码）…")
     tokens = clip.tokenize(prompt, minimax_ref_items=ref_items)
     conditioning = clip.encode_from_tokens_scheduled(tokens)
@@ -1583,6 +1645,7 @@ def _execute_h3_independent_first(
             conditioning, {"minimax_refs": ref_blocks}
         )
     log.warning("[xiaoneng_director] 提示词与参考素材编码完成，开始采样")
+    _push_info("提示词与参考素材编码完成，开始采样")
     return conditioning, latent
 
 
@@ -1632,6 +1695,79 @@ async def media_info(request: web.Request) -> web.Response:
             _MEDIA_INFO_SEMAPHORE.release()
 
 
+@PromptServer.instance.routes.post("/minimax_h3_timeline/asset-delete")
+async def asset_delete(request: web.Request) -> web.Response:
+    """Physically remove uploaded reference assets from the plugin's input folder.
+
+    Only direct uploads inside ``<input>/<UPLOAD_SUBDIR>`` are accepted; any
+    traversal, symlink escape or handle lock is reported as an explicit failure
+    instead of silently hiding the asset in the browser.
+    """
+    try:
+        payload = await _request_json(request)
+        raw_files = payload.get("files")
+        if raw_files is None:
+            single = str(payload.get("filename") or "")
+            sub = str(payload.get("subfolder") or "").strip("/")
+            raw_files = [f"{sub}/{single}" if sub else single] if single else []
+        if not isinstance(raw_files, list) or not raw_files:
+            return web.json_response({
+                "ok": False, "error": "Request body must contain a non-empty files list",
+            }, status=400)
+        upload_root = _upload_root()
+        deleted: list[str] = []
+        failed: list[dict[str, str]] = []
+        for item in raw_files:
+            label = str(item or "")
+            try:
+                path = _safe_uploaded_path(label)
+            except (ValueError, FileNotFoundError) as exc:
+                failed.append({"file": label, "error": str(exc)})
+                continue
+            proxy: Path | None = None
+            try:
+                if path.suffix.lower() in MEDIA_EXTENSIONS["video"]:
+                    stat = path.stat()
+                    fingerprint = hashlib.sha1(
+                        f"{path.resolve()}|{stat.st_size}|{stat.st_mtime_ns}|v1".encode("utf-8")
+                    ).hexdigest()[:16]
+                    proxy = _preview_root() / f"{_safe_name(path.stem)[:80]}_{fingerprint}.mp4"
+            except OSError:
+                proxy = None
+            try:
+                outcome = delete_file(path, upload_root)
+            except UnsafeDeletePath as exc:
+                failed.append({"file": label, "error": str(exc)})
+                continue
+            if not outcome["ok"]:
+                failed.append({"file": label, "error": outcome["error"] or "not found"})
+            else:
+                deleted.append(f"{UPLOAD_SUBDIR}/{path.name}")
+            if proxy is not None and proxy.is_file():
+                try:
+                    proxy_outcome = delete_file(proxy, _preview_root())
+                except UnsafeDeletePath as exc:
+                    failed.append({"file": proxy.name, "error": str(exc)})
+                    continue
+                if not proxy_outcome["ok"]:
+                    failed.append({"file": proxy.name, "error": proxy_outcome["error"] or "not found"})
+        if failed:
+            errors = [f"{entry['file']}: {entry['error']}" for entry in failed]
+            return web.json_response({
+                "ok": False,
+                "deleted": deleted,
+                "failed": failed,
+                "errors": errors,
+                "error": "; ".join(errors),
+            }, status=500)
+        return web.json_response({"ok": True, "deleted": deleted, "failed": [], "errors": []})
+    except ValueError as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)
+    except Exception:
+        log.exception("Asset delete failed")
+        return web.json_response({"ok": False, "error": "Cannot delete the uploaded assets"}, status=500)
+
+
 @PromptServer.instance.routes.post("/minimax_h3_timeline/preview_proxy")
 async def preview_proxy(request: web.Request) -> web.Response:
     """Return (and lazily create) the cached low-resolution monitoring proxy."""
@@ -1662,6 +1798,99 @@ async def preview_proxy(request: web.Request) -> web.Response:
             _PREVIEW_SEMAPHORE.release()
 
 
+_H3_PROMPT_REFERENCE_RE = re.compile(r"<\s*(picture|audio)\s+(\d+)\s*>", re.IGNORECASE)
+
+
+def _asset_global_index(asset: Any) -> int | None:
+    """Return the board-wide asset number for a timeline asset.
+
+    Asset-slots imports record ``globalIndex`` explicitly.  Manually imported
+    assets do not, so fall back to the project filename: ``图N`` -> N and
+    ``音频N`` -> N+1 (H3 ``<audio N>`` uses a 1-based insertion ordinal where
+    ``音频1`` / voice 1 occupies ``<audio 2>``).  Without this fallback,
+    manually imported bins silently lose every ``<Picture N>``/``<audio N>``
+    reference and the prompt's global numbers no longer address the encoded
+    reference insertion order.
+    """
+    if not isinstance(asset, dict):
+        return None
+    value = asset.get("globalIndex")
+    if isinstance(value, bool):
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = 0
+    if number > 0:
+        return number
+    name = str(asset.get("name") or asset.get("file") or "")
+    match = re.search(r"(?:^|[\\/])(?:图|Picture|picture|asset_)(\d+)", name, re.IGNORECASE)
+    if match:
+        return int(match.group(1)) or None
+    match = re.search(r"(?:^|[\\/])音频(\d+)", name)
+    if match:
+        return int(match.group(1)) + 1
+    return None
+
+
+def _localize_prompt_references(prompt: str, timeline: dict[str, Any]) -> str:
+    """Map board-wide ``<Picture N>``/``<audio N>`` labels onto the local slot order.
+
+    Storyboard and director packs keep the prompt's original global asset numbers
+    (the feed copy and the video panel stay word-for-word identical); H3 however
+    resolves picture and audio labels by insertion order of the reference items
+    actually encoded for this shot. Imported assets carry ``globalIndex``; anchor
+    each global number to its first occurrence in the timeline's image/audio bins
+    (same order, caps and locked-audio skip rules as ``_build_references``).
+    Labels without a mapped asset are stripped (with a warning): bare
+    ``<Picture N>``/``<audio N>`` tokens are not H3 special tokens and have
+    been observed to leak into the generated image as burned-in subtitle text.
+    """
+    if not isinstance(prompt, str) or not prompt or not isinstance(timeline, dict):
+        return prompt if isinstance(prompt, str) else ""
+    pictures: dict[int, int] = {}
+    audios: dict[int, int] = {}
+    ordinal = 0
+    images = timeline.get("images")
+    if isinstance(images, list):
+        for asset in images:
+            if ordinal >= MAX_REF_IMAGES:
+                break
+            if not isinstance(asset, dict) or not asset.get("file"):
+                continue
+            ordinal += 1
+            g = _asset_global_index(asset)
+            if g is not None and g not in pictures:
+                pictures[g] = ordinal
+    ordinal = 0
+    audio_items = timeline.get("audios")
+    if isinstance(audio_items, list):
+        for asset in audio_items:
+            if ordinal >= MAX_REF_AUDIOS:
+                break
+            if not isinstance(asset, dict) or not asset.get("file"):
+                continue
+            if _audio_mode(asset) == "locked":
+                continue
+            ordinal += 1
+            g = _asset_global_index(asset)
+            if g is not None and g not in audios:
+                audios[g] = ordinal
+    def replace(match: re.Match) -> str:
+        kind = match.group(1).lower()
+        number = int(match.group(2))
+        local = pictures.get(number) if kind == "picture" else audios.get(number)
+        if local is None:
+            log.warning(
+                "Stripping unmapped H3 reference tag %s (no asset with globalIndex %d in the segment timeline)",
+                match.group(0), number,
+            )
+            return ""
+        return ("<Picture %d>" if kind == "picture" else "<Audio %d>") % local
+
+    return _H3_PROMPT_REFERENCE_RE.sub(replace, prompt)
+
+
 def _encode_timeline_plan(
     plan: dict[str, Any], clip, vae, audio_vae, prompt: str, ref_image_size: str
 ) -> tuple[Any, Any, dict[str, Any], dict[str, Any]]:
@@ -1683,8 +1912,21 @@ def _encode_timeline_plan(
         target_width, target_height, len(ref_images), len(ref_videos),
         len(ref_video_audios), len(ref_audios), len(guides), length,
     )
+    # Direct English feed authored by the xiaoneng-duanju skill: no post-compile.
+    direct_prompt = prompt if isinstance(prompt, str) else ""
+    _without_dialogue = re.sub(r"<d>.*?</d>", "", direct_prompt, flags=re.S)
+    if re.search(r"[\u4e00-\u9fff]", _without_dialogue):
+        log.warning(
+            "H3 prompt has Chinese outside <d>: legacy board? regenerate via "
+            "xiaoneng-duanju skill to author English feed directly (no post-compile)."
+        )
+    localized_prompt = _localize_prompt_references(direct_prompt, timeline)
+    log.info("H3 encode prompt (direct English, no post-compile): source=%r localized=%r",
+             direct_prompt[:120], localized_prompt[:160])
     conditioning, latent = _execute_h3_independent_first(
-        clip, vae, audio_vae, prompt, target_width, target_height, length,
+        clip, vae, audio_vae,
+        localized_prompt,
+        target_width, target_height, length,
         ref_image_size, ref_images, ref_videos, ref_video_audios, ref_audios,
     )
     conditioning = _apply_h3_guides(conditioning, latent, vae, audio_vae, guides)

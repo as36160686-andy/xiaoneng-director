@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""通用单文件离线 HTML 工作台 — 八标签页（00 故事梗概 + 三套资产图 + 音色 + H3）+ 一键复制
+"""通用单文件离线 HTML 工作台 — 七标签页（00 梗概 + 资产图提示词 + 音色 + H3 中英双版本）+ 一键复制
 用法：cd _构建 && python build_board.py（需同目录有 data.py 与 build.py）
 """
-import io, os, json, html, base64
+import io, os, re, json, html, base64
 import data as D
-from build import (ROOT, h3_prompt, voice_prompt, scene_of, assets_of, props_of,
+from build import (ROOT, h3_prompt, h3_en_prompt, voice_prompt, scene_of, assets_of, props_of,
                    ref_assets_of, hook_mode, hook_shots, story_shots, voice_entries,
                    HOOK_LABEL, shot_style_type, storyboard_rows, segment_timeline)
 from director_pack import (build_pack, build_pack_files, ASPECTS, MP_OPTIONS,
@@ -231,27 +231,23 @@ def build():
                    '视线与轴线保证同场不越轴，表演三拍把情绪拆成身体与呼吸的连续变化。</div>'
                    + ''.join(film_blocks))
 
-    # 03/04/05 资产图提示词卡片：三套模型规范共享同一份 OBS_* 事实（v1.6.46）
-    asset_cards = {'moss': [], 'h3image': [], 'qwen': []}
-    # 小能导演台故事看板模块导出用：Moss / Qwen 两套资产提示词（按资产号顺序）
-    director_assets = {'moss': [], 'qwen': []}
-    for key, attr in (('moss', 'ASSET_PROMPT_MOSS'),
-                      ('h3image', 'ASSET_PROMPT_H3IMAGE'),
-                      ('qwen', 'ASSET_PROMPT_QWEN')):
-        pmap = getattr(D, attr, None) or D.ASSET_PROMPT
-        for n, a in D.ASSETS.items():
-            idx = len(prompts)
-            t, m = f'图{n} · {a["name"]}', f'{a["type"]} · {a["code"]}'
-            prompts.append((t, m, pmap[n]))
-            asset_cards[key].append(card(t, m, pmap[n], idx))
-            if key in director_assets:
-                director_assets[key].append({
-                    'no': n, 'name': t, 'assetName': a['name'],
-                    'type': a.get('type', ''), 'code': a.get('code', ''),
-                    'prompt': pmap[n],
-                })
+    # 03 资产图提示词卡片：只保留 Qwen Image 2.1 一套（按资产号顺序）
+    asset_cards = []
+    # 小能导演台故事看板模块导出用：资产图提示词（按资产号顺序）
+    director_assets = {'qwen': []}
+    pmap = getattr(D, 'ASSET_PROMPT_QWEN', None) or D.ASSET_PROMPT
+    for n, a in D.ASSETS.items():
+        idx = len(prompts)
+        t, m = f'图{n} · {a["name"]}', f'{a["type"]} · {a["code"]}'
+        prompts.append((t, m, pmap[n]))
+        asset_cards.append(card(t, m, pmap[n], idx))
+        director_assets['qwen'].append({
+            'no': n, 'name': t, 'assetName': a['name'],
+            'type': a.get('type', ''), 'code': a.get('code', ''),
+            'prompt': pmap[n],
+        })
 
-    # 06 音色参考提示词卡片（Qwen3-TTS VoiceDesign）
+    # 04 音色参考提示词卡片（Qwen3-TTS VoiceDesign）
     voice_cards = []
     director_voices = []
     for n, v in voice_entries():
@@ -263,8 +259,8 @@ def build():
             'no': n, 'name': t, 'label': D.VOICE_LABEL[n], 'prompt': voice_prompt(n),
         })
 
-    # 07 H3 视频提示词卡片（V8 Ref2VA）+ 导演包数据源
-    h3_cards, pack_shots = [], []
+    # 05 H3 中文对照 + 06 H3 英文投喂（导出到视频生成使用英文版，<d> 台词逐字保中文）
+    h3_cards, en_cards, pack_shots = [], [], []
     for s in D.SHOTS:
         idx = len(prompts)
         dur = s.get('dur', D.DUR)
@@ -274,10 +270,15 @@ def build():
              f'｜Guide 起点 {_tl["overlap_start"]:g}s'
              f'（{_tl["actual_overlap_frames"]}帧/{_tl["fps"]}fps）'
              f'｜段间引导{"开" if D.shot_guide(s) else "关"}')
-        t = f'{s["code"]} · 07 H3 投喂原文'
+        t = f'{s["code"]} · 05 H3 中文对照'
         hp = h3_prompt(s)
         prompts.append((t, m, hp))
         h3_cards.append(card(t, m, hp, idx))
+        en_idx = len(prompts)
+        en_t = f'{s["code"]} · 06 H3 英文投喂'
+        en_p = h3_en_prompt(s)
+        prompts.append((en_t, m, en_p))
+        en_cards.append(card(en_t, m, en_p, en_idx))
         pack_shots.append({'code': s['code'], 'dur': dur, 'prompt': hp, 'guide': D.shot_guide(s)})
 
     payload = json.dumps([{'t': t, 'm': m, 'p': p} for t, m, p in prompts], ensure_ascii=False)
@@ -359,23 +360,22 @@ pre{{margin:0;padding:14px 16px;white-space:pre-wrap;word-break:break-word;font:
 .note{{background:var(--note-bg);border:1px solid var(--note-line);color:var(--note-ink);border-radius:8px;padding:12px 16px;margin:12px 0;font-size:13px}}
 </style></head><body>
 <header><h1>{D.TITLE}短剧看板</h1>
-<div class="sub">{esc(D.SOURCE)}｜资产图直接参考生视频（V8 Ref2VA）｜00 梗概 → 01 剧本 → 02 分镜 → 03 Moss资产图 → 04 H3Image资产图 → 05 Qwen资产图 → 06 音色 → 07 H3视频提示词</div>
+<div class="sub">{esc(D.SOURCE)}｜资产图直接参考生视频（V8 Ref2VA）｜00 梗概 → 01 剧本 → 02 分镜 → 03 资产图提示词 → 04 音色参考提示词 → 05 H3 中文对照 → 06 H3 英文投喂</div>
 <div class="stats"><div class="stat">镜头 <b>{len(D.SHOTS)}</b></div><div class="stat">总时长 <b>{total:.0f}s</b></div>
 <div class="stat">资产 <b>{len(D.ASSETS)}</b></div><div class="stat">音色 <b>{len(voice_entries())}</b></div><div class="stat">H3 提示词 <b>{len(D.SHOTS)}</b></div>{f'<div class="stat">导演风格 <b>{esc(slug)}</b></div>' if slug else ''}<label class="pkctl">画面比例 <select id="aspectSel" aria-label="导演包画面比例">{aspect_opts}</select></label><label class="pkctl">分辨率 <select id="mpSel" aria-label="导演包分辨率">{mp_opts}</select></label><label class="pkctl">段间引导 <select id="guideSel" aria-label="导演包段间引导帧数">{guide_opts}</select></label><button id="packBtn" class="packbtn" type="button">导出导演包</button><button id="themeBtn" class="theme" type="button">深色模式</button></div></header>
 <nav>
 <button class="on" data-t="t0">00 故事梗概</button><button data-t="t1">01 剧本</button><button data-t="t2">02 分镜脚本</button>
-<button data-t="t3">03 Moss资产图</button><button data-t="t4">04 H3Image资产图</button><button data-t="t5">05 Qwen资产图</button>
-<button data-t="t6">06 音色参考提示词</button><button data-t="t7">07 H3 投喂原文</button>
+<button data-t="t3">03 资产图提示词</button><button data-t="t4">04 音色参考提示词</button>
+<button data-t="t5">05 H3 中文对照</button><button data-t="t6">06 H3 英文投喂</button>
 </nav>
 <main>
 <div id="t0" class="tab on"><div class="note">本页是全剧创作初衷锚点：分集结构、人物弧光、改编铁律与导演风格均已锁定，后续产物不得偏离。</div>{synopsis_html}</div>
 <div id="t1" class="tab">{script_html}</div>
 <div id="t2" class="tab"><div class="note">V8 写法：<b>段（生成单元，4–{getattr(D, 'MAX_SEG_DUR', 14)}s，分辨率 {getattr(D, 'RESOLUTION_MP', 0.5)}MP 档上限）→ 段内多个 shot（切镜）</b>。每段一条 H3 提示词，段内 shot 按剧情切分、各自有画面/动作/台词，切点由累计秒数推导。先镜头后分镜：一个场景/剧情单元落一段、换场景或换人物（硬切）才分段，时长服从内容不预先固定。同场景连续镜按「能并则并（≤{getattr(D, 'MAX_SEG_DUR', 14)}s/≤60字）→ 穿插换人 → 逻辑强绑定登记豁免」处置，避免硬切。资产图直接作为参考图生成视频，不再经分镜图环节。</div>{board_html}</div>
-<div id="t3" class="tab"><div class="note">MOSS-Image 规范：长自然语言段落，主体+动作 → 场景 → 位置构图 → 光线材质 → 色调氛围，排除项以正向句写进正文。三套资产图（03/04/05）共享同一份外观事实，仅组织与措辞按模型规范不同。角色=16:9 横屏 5 View 左中右分区（2头面特写+2无头站姿+1全身背面）；场景=镜头视角无人空镜；道具=单张白底写实照。</div>{''.join(asset_cards['moss'])}</div>
-<div id="t4" class="tab"><div class="note">MiniMax H3 Image 规范：描述整张图，逐元素写位置（左侧/右侧/正中/上排/下排），末尾附简短排除清单（无多余人物/手指/边框）。外观事实与 03/05 完全一致。</div>{''.join(asset_cards['h3image'])}</div>
-<div id="t5" class="tab"><div class="note">Qwen Image 2.1 规范：画种定调句 + 主体细节 + 环境 + 光线镜头 + 末尾一行描述性风格标签；比例不写正文、禁评分型标签。外观事实与 03/04 完全一致。</div>{''.join(asset_cards['qwen'])}</div>
-<div id="t6" class="tab"><div class="note">Qwen3-TTS VoiceDesign 音色描述：基础音色, 音色质感, 情感状态, 风格场景, 自定义描述.。生成的 wav 作 H3 参考音频，仅取声音、不驱动台词与口型。</div>{''.join(voice_cards)}</div>
-<div id="t7" class="tab"><div class="note">MiniMax H3 V8 Ref2VA 六段式投喂原文：占位符用<b>全片一致的资产图全局号</b>（&lt;Subject 11&gt;/&lt;Picture 11&gt; 即图11，跨镜不重排；单镜 ≤9 张），参考音频 &lt;audio N&gt; 按定义行顺序占音频槽。头部选「画面比例 / 分辨率 / 段间引导」后点「导出导演包」下载 .mmxpack.zip（比例 {len(ASPECTS)} 档、分辨率 {len(MP_OPTIONS)} 档 {mp_label} MP，按 H3 官方分辨率表 / 导演台 ResolutionSelector 自动算宽高，默认 16:9 / 0.5MP = 960×544；段间引导 {len(GUIDE_OPTIONS)} 档 {'/'.join(str(g)+'帧' for g in GUIDE_OPTIONS)}，默认 {DEFAULT_GUIDE} 帧，<b>仅作用于需要引导的段</b>（段级 continuityFromPrev=true，换人/换场/首镜为 0 帧独立镜），不改动哪些段需要引导）；公共参数启用、资产图随包挂载，导入导演台后各镜提示词/时长/全局素材槽一次成形，无需逐镜上传资产图。<br><b>分段续写时间轴（v1.6.58）</b>：每段卡片头列出「有效新增 / Guide 起点（帧数/fps）」；非末段末尾留可稳定延续的 Guide 尾镜，下段 [Shot 1] 逐项复现上段身份/站位/姿势/表情/视线/动作相位/道具/机位/灯光颜色/声音相位后再展开新剧情，首帧之后才进新内容。</div>{''.join(h3_cards)}</div>
+<div id="t3" class="tab"><div class="note">资产图提示词（Qwen Image 2.1 规范）：画种定调句 + 主体细节 + 环境 + 光线镜头 + 末尾一行描述性风格标签；比例不写正文、禁评分型标签。角色=16:9 横屏 5 View 左中右分区（2头面特写+2无头站姿+1全身背面）；场景=镜头视角无人空镜；道具=单张白底写实照。对应看板导出按钮「导出资产图提示词到图像生成」。</div>{''.join(asset_cards)}</div>
+<div id="t4" class="tab"><div class="note">Qwen3-TTS VoiceDesign 音色描述：基础音色, 音色质感, 情感状态, 风格场景, 自定义描述.。生成的 wav 作 H3 参考音频，仅取声音、不驱动台词与口型。</div>{''.join(voice_cards)}</div>
+<div id="t5" class="tab"><div class="note">MiniMax H3 V8 Ref2VA 六段式中文对照（质检用；导到视频生成使用「06 H3 英文投喂」）：占位符用<b>全片一致的资产图全局号</b>（&lt;Subject 11&gt;/&lt;Picture 11&gt; 即图11，跨镜不重排；单镜 ≤9 张），参考音频 &lt;audio N&gt; 按定义行顺序占音频槽。头部选「画面比例 / 分辨率 / 段间引导」后点「导出导演包」下载 .mmxpack.zip（比例 {len(ASPECTS)} 档、分辨率 {len(MP_OPTIONS)} 档 {mp_label} MP，按 H3 官方分辨率表 / 导演台 ResolutionSelector 自动算宽高，默认 16:9 / 0.5MP = 960×544；段间引导 {len(GUIDE_OPTIONS)} 档 {'/'.join(str(g)+'帧' for g in GUIDE_OPTIONS)}，默认 {DEFAULT_GUIDE} 帧，<b>仅作用于需要引导的段</b>（段级 continuityFromPrev=true，换人/换场/首镜为 0 帧独立镜），不改动哪些段需要引导）；公共参数启用、资产图随包挂载，导入导演台后各镜提示词/时长/全局素材槽一次成形，无需逐镜上传资产图。<br><b>分段续写时间轴（v1.6.58）</b>：每段卡片头列出「有效新增 / Guide 起点（帧数/fps）」；非末段末尾留可稳定延续的 Guide 尾镜，下段 [Shot 1] 逐项复现上段身份/站位/姿势/表情/视线/动作相位/道具/机位/灯光颜色/声音相位后再展开新剧情，首帧之后才进新内容。</div>{''.join(h3_cards)}</div>
+<div id="t6" class="tab"><div class="note">H3 英文投喂版（点「导出 H3 提示词到视频生成」导入本版）：&lt;d&gt; 内对白逐字保留中文（除非角色被指定说非中文语言），&lt;d&gt; 外正文全英文、无中文工程指令与描述性词根；&lt;Subject N&gt;/&lt;Picture N&gt;/&lt;audio N&gt; 占位符全局号与中文对照版完全一致。本版由 xiaoneng-duanju skill 直接生成，不经导演台后期编译；&lt;d&gt; 内对白逐字保留中文，占位符全局号与中文对照一致。</div>{''.join(en_cards)}</div>
 </main>
 <script>
 const P={payload};
@@ -414,7 +414,7 @@ tb.onclick=()=>{{
     try:
         publish_to_director(
             D.TITLE, doc,
-            {'moss': director_assets['moss'], 'qwen': director_assets['qwen']},
+            {'qwen': director_assets['qwen']},
             director_voices,
             {'shots': len(D.SHOTS), 'total': round(total), 'assets': len(D.ASSETS),
              'voices': len(director_voices), 'h3Prompts': len(D.SHOTS)},

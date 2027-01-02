@@ -29,8 +29,14 @@ const STATE_KEYS = {
   tools: "xnd.gen.tools.v1",
   params: "xnd.gen.params.v1",
   imported: "xnd.gen.imported.v1",
+  importedIds: "xnd.gen.importedIds.v1",
   sourceVideos: "xnd.gen.sourceVideos.v1",
   presets: "xnd.gen.presets.v1",
+  hiddenResults: "xnd.gen.hiddenResults.v1",
+  // v0.44.27：视频产物来源登记（fileKey 集合）——视频生成成片归「素材视频」，
+  // 插帧放大产物归「生成结果」，刷新时据此互不串栏。
+  finalVideos: "xnd.gen.finalVideos.v1",
+  enhanceOutputs: "xnd.gen.enhanceOutputs.v1",
 };
 const IMG_LOG_KEY = "xnd.gen.runlog.v1";
 export const IMAGE_MODEL_SETTINGS_KEY = "xnd.gen.imageModels.v1";
@@ -385,6 +391,8 @@ const TOOLS = {
 };
 
 const ALL_NODE_TYPES = Object.values(TOOLS).flat().map((tool) => tool.type);
+// v0.44.27：视频生成（导演台）侧会产出成片的节点类型；其产物只进插帧放大的「素材视频」栏。
+const DIRECTOR_FINAL_NODE_TYPES = ["MiniMaxH3TimelinePlanner", "MiniMaxH3TimelineDirector", "MiniMaxH3DirectorSaveVideo"];
 const AUDIO_RE = /\.(mp3|wav|flac|ogg|m4a|aac|opus)$/i;
 const VIDEO_RE = /\.(mp4|webm|mov|mkv)$/i;
 const MEDIA_RE = /\.(png|jpe?g|webp|gif|bmp|mp3|wav|flac|ogg|m4a|aac|opus|mp4|webm|mov|mkv)$/i;
@@ -418,7 +426,8 @@ function viewUrl(entry) {
   const params = new URLSearchParams({
     filename: String(entry.filename),
     type: entry.type || "output",
-    _: String(Date.now()),
+    // 缓存戳固定在条目创建时，避免每次重绘 gallery 都强制重新下载全部缩略图
+    _: String(entry._v || 1),
   });
   if (entry.subfolder) params.set("subfolder", String(entry.subfolder));
   return "/view?" + params.toString();
@@ -426,6 +435,57 @@ function viewUrl(entry) {
 
 function fileKey(entry) {
   return `${entry.type || "output"}|${entry.subfolder || ""}|${entry.filename}`;
+}
+
+// v0.44.27：从 /history 建立「视频 fileKey → 产出节点类型集合」。
+// 同名文件被重新执行覆盖时，以最新的那次执行为准。
+function collectHistoryVideoOrigins(history) {
+  const origins = new Map();
+  const startedAt = (item) => Number(
+    item?.status?.execution_start ||
+    (item?.status?.messages || []).find((m) => m?.[0] === "execution_start")?.[1]?.timestamp ||
+    0
+  );
+  const items = Object.values(history && typeof history === "object" ? history : {})
+    .sort((a, b) => startedAt(b) - startedAt(a));
+  for (const item of items) {
+    const promptRaw = item?.prompt;
+    const prompt = Array.isArray(promptRaw) ? (promptRaw[2] || {}) : (promptRaw || {});
+    const promptTypes = Object.values(prompt || {}).map((n) => n?.class_type).filter(Boolean);
+    if (!promptTypes.length) continue;
+    for (const [nodeId, outputs] of Object.entries(item?.outputs || {})) {
+      const nodeType = prompt?.[nodeId]?.class_type || "";
+      for (const field of ["gifs", "images", "video", "videos"]) {
+        const list = outputs?.[field];
+        if (!Array.isArray(list)) continue;
+        for (const entry of list) {
+          const filename = String(entry?.filename || "");
+          if (!VIDEO_RE.test(filename)) continue;
+          // ComfyUI /history 的 filename 常带 subfolder 前缀（"video/S01-S02.mp4"，
+          // subfolder="video"），而 /project/files 返回纯文件名；两种键都登记以便对齐。
+          const subfolder = String(entry?.subfolder || "");
+          const bareName = subfolder && filename.startsWith(subfolder + "/")
+            ? filename.slice(subfolder.length + 1)
+            : filename;
+          const key = fileKey({ ...entry, subfolder, filename: bareName });
+          if (origins.has(key)) continue;
+          // 输出节点本身能在 prompt 里找到就用它的类型；子图/隐藏节点找不到时退回整条 prompt 的类型集合
+          const types = new Set(nodeType ? [nodeType] : promptTypes);
+          origins.set(key, types);
+          const rawKey = fileKey({ ...entry, subfolder, filename });
+          if (rawKey !== key) origins.set(rawKey, types);
+        }
+      }
+    }
+  }
+  return origins;
+}
+
+function videoOriginKind(origin) {
+  if (!origin || !origin.size) return "";
+  if ([...origin].some((type) => DIRECTOR_FINAL_NODE_TYPES.includes(type))) return "final";
+  if (origin.has("xiaoneng_FrameInterpUpscale")) return "enhance";
+  return "";
 }
 
 function kindOf(filename) {
@@ -689,15 +749,48 @@ export function installGenerationModes({ shell, getDirectorUI }) {
   const tabs = readJSON(STATE_KEYS.tools, {});
   let allParams = readJSON(STATE_KEYS.params, {});
   let importedMap = readJSON(STATE_KEYS.imported, {});
+  let importedIdMap = readJSON(STATE_KEYS.importedIds, {}) || {};
   let sourceVideos = readJSON(STATE_KEYS.sourceVideos, []);
   let presetsByType = readJSON(STATE_KEYS.presets, {}) || {};
   const schemas = Object.create(null);
   const results = [];
+  // v0.44.14：生成结果「删除即生效」——被删过的 fileKey 记入隐藏集合，
+  // 防止 /history 或项目目录扫描把已删卡片重新捞回来（素材视频栏不受影响）。
+  let hiddenResultKeys = new Set(readJSON(STATE_KEYS.hiddenResults, []) || []);
+  const saveHiddenResults = () => {
+    try { writeJSON(STATE_KEYS.hiddenResults, [...hiddenResultKeys].slice(-500)); } catch (_) {}
+  };
+  // v0.44.27：视频产物来源登记（持久化）——刷新项目文件/history 时据此把成片与插帧放大产物分开。
+  let finalVideoKeys = new Set(readJSON(STATE_KEYS.finalVideos, []) || []);
+  const saveFinalVideoKeys = () => { try { writeJSON(STATE_KEYS.finalVideos, [...finalVideoKeys].slice(-500)); } catch (_) {} };
+  let enhanceOutputKeys = new Set(readJSON(STATE_KEYS.enhanceOutputs, []) || []);
+  const saveEnhanceOutputKeys = () => { try { writeJSON(STATE_KEYS.enhanceOutputs, [...enhanceOutputKeys].slice(-500)); } catch (_) {} };
+  function markFinalVideos(entries) {
+    let changed = false;
+    for (const entry of entries || []) {
+      if (!entry?.filename) continue;
+      const key = fileKey(entry);
+      if (!finalVideoKeys.has(key)) { finalVideoKeys.add(key); changed = true; }
+    }
+    if (changed) saveFinalVideoKeys();
+  }
+  function markEnhanceOutputs(entries) {
+    let changed = false;
+    for (const entry of entries || []) {
+      if (!entry?.filename) continue;
+      const key = fileKey(entry);
+      if (!enhanceOutputKeys.has(key)) { enhanceOutputKeys.add(key); changed = true; }
+    }
+    if (changed) saveEnhanceOutputKeys();
+  }
 
   // 启动后首先进入故事看板（顶部标签顺序：故事看板 → 图像 → 音频 → 视频 → 插帧放大）
   let activeMode = "storyboard";
 
   let activeTool = Object.assign(Object.create(null), tabs || {});
+  // v0.44.17：当前表单渲染所对应的工具 type —— 一键生成期间用户切换模块时，
+  // 据此判断 formEl 里的字段是否仍属于批次目标工具，避免用错工具的字段采集参数。
+  let renderedFormType = null;
   let running = false;
   let runError = null;
   let runStopped = false; // false | "manual"（本面板点的停止）| "external"（其它模块/顶栏中断）
@@ -767,6 +860,7 @@ export function installGenerationModes({ shell, getDirectorUI }) {
             <span data-role="source-hint">${esc(t("视频生成模块的成片自动传入 · 双击放大 · 点「+」载入上传视频文件", "Finished videos arrive automatically · double-click to enlarge · click + to load into the upload field"))}</span>
             <button class="xnd-gen-mini" type="button" data-action="batch-run" title="${esc(t("按看板导出顺序逐条生成，直到全部完成", "Generate every preset in board order, one by one"))}">${esc(t("一键生成", "Batch generate"))}</button>
             <button class="xnd-gen-mini" type="button" data-action="batch-import" title="${esc(t("把一键生成的结果按看板顺序导入导演台并填入空段槽位", "Import batch results into the director in board order"))}">${esc(t("一键导入", "Batch import"))}</button>
+            <button class="xnd-gen-mini" type="button" data-action="src-select-all" title="${esc(t("全选/取消全选素材视频（配合勾选批量删除）", "Select all / clear source videos (for batch delete)"))}">${esc(t("全选", "Select all"))}</button>
           </div>
           <div class="xnd-gen-gallery xnd-gen-source-gallery" data-role="source-gallery"></div>
           <div class="xnd-gen-presets" data-role="preset-gallery" hidden></div>
@@ -801,7 +895,7 @@ export function installGenerationModes({ shell, getDirectorUI }) {
   // 故事看板模块面板（与生成面板同在外壳内，由 data-mode 控制显隐）
   const storyCtl = installStoryboardPanel({
     shell,
-    onExport: (kind, items) => generationController?.exportPrompts?.(kind, items) ?? false,
+    onExport: (kind, items, boardResolution) => generationController?.exportPrompts?.(kind, items, boardResolution) ?? false,
   });
   const videoZoom = panel.querySelector('[data-role="video-zoom"]');
   const zoomPlayer = panel.querySelector('[data-role="video-zoom-player"]');
@@ -960,7 +1054,14 @@ export function installGenerationModes({ shell, getDirectorUI }) {
       if (stageLabel) stageLabel.textContent = t("生成完成", "Done");
       return;
     }
-    if (!stageDefsFor(activeMode).some((s) => s.key === key)) return;
+    if (!stageDefsFor(activeMode).some((s) => s.key === key)) {
+      // 2026-12-29: informational events (phase="info": reference-image encoding
+      // progress / skip warnings / selection-run summaries) light up no stage
+      // row, but they must still land in the run log — otherwise the log stays
+      // silent through the whole pre-sampling phase and the run looks dead.
+      if (d.phase === "info" && d.msg) imgLogAppend("信息", `${label} · ${d.msg}`);
+      return;
+    }
     imgFinishStage();
     imgLog.lastStageKey = key;
     imgLog.lastStageAt = Date.now();
@@ -970,6 +1071,26 @@ export function installGenerationModes({ shell, getDirectorUI }) {
     imgLogAppend("阶段", label + (d.msg ? ` · ${d.msg}` : ""));
   }
   api.addEventListener("xiaoneng_image_progress", (event) => applyStageEvent(event?.detail || {}));
+  // 2026-12-29：WS 补漏轮询（与时间轴面板同源）：按单调 seq 从后端事件环拉差量，
+  // 喂给与 WS 相同的 applyStageEvent 入口；嵌入代理环境里 WS 丢事件时图像侧的
+  // 阶段面板与运行日志也能收敛到同一份事实源。
+  (function () {
+    let lastSeq = -1;
+    async function pollStageEvents() {
+      try {
+        const r = await fetch("/xiaoneng-director/stage-events?after=" + lastSeq, { cache: "no-store" });
+        if (!r.ok) return;
+        const j = await r.json();
+        const evs = Array.isArray(j && j.events) ? j.events : [];
+        for (const ev of evs) {
+          const s = Number(ev && ev.seq);
+          if (Number.isFinite(s) && s >= 0) lastSeq = Math.max(lastSeq, s);
+          applyStageEvent(ev);
+        }
+      } catch (_) { /* 端点缺失时退回纯 WS 路径 */ }
+    }
+    setInterval(pollStageEvents, 2000);
+  })();
   api.addEventListener("execution_start", () => {
     if (!imgIsRelevant()) return;
     imgFinishStage();
@@ -1039,13 +1160,16 @@ export function installGenerationModes({ shell, getDirectorUI }) {
     return list.some((x) => x.type === chosen) ? chosen : list[0].type;
   }
 
-  function currentToolLabel() {
-    const type = currentToolType();
+  function toolLabelFor(type) {
     for (const list of Object.values(TOOLS)) {
       const match = list.find((x) => x.type === type);
       if (match) return t(match.zh, match.en);
     }
     return type || "";
+  }
+
+  function currentToolLabel() {
+    return toolLabelFor(currentToolType());
   }
 
   async function loadSchema(type) {
@@ -1120,6 +1244,8 @@ export function installGenerationModes({ shell, getDirectorUI }) {
       if (field.step !== undefined) control.step = String(field.step);
     }
     control.dataset.genField = field.name;
+    // v0.44.22：标记可随机字段（seed 等），供提交前自动滚动种子使用
+    if (field.randomize) control.dataset.genRandomize = "1";
     control.title = field.tooltip;
     control.addEventListener("change", () => saveParams());
     if (field.type === "STRING" && field.multiline) control.addEventListener("input", () => saveParams());
@@ -1189,7 +1315,11 @@ export function installGenerationModes({ shell, getDirectorUI }) {
   }
 
   function collectParams() {
-    const type = currentToolType();
+    // v0.44.22：以表单实际渲染的工具为存储键。一键生成期间用户切换子标签时，
+    // currentToolType() 指向新标签而 formEl 里仍是批次工具的字段，旧提示词/种子/
+    // save_prefix 会被写进错误模块的键（跨模块污染——实测 Qwen 的提示词静默
+    // 出现在 Moss 表单里）。renderedFormType 由 loadAndRenderForm 在渲染后写入。
+    const type = renderedFormType || currentToolType();
     if (!type) return {};
     const values = {};
     for (const el of formEl.querySelectorAll("[data-gen-field]")) {
@@ -1286,12 +1416,17 @@ export function installGenerationModes({ shell, getDirectorUI }) {
     }
   }
 
-  async function loadAndRenderForm() {
-    const type = currentToolType();
+  // forcedType：一键生成期间用户可能切到别的模块，此时仍按批次工具把表单渲染进
+  // 隐藏的 formEl（供 collectParams 采集），并记录 renderedFormType。
+  async function loadAndRenderForm(forcedType) {
+    const type = forcedType || currentToolType();
     if (!type) return;
     try {
       const schema = await loadSchema(type);
-      if (currentToolType() === type) renderForm(type, schema);
+      if ((forcedType || currentToolType()) === type) {
+        renderForm(type, schema);
+        renderedFormType = type;
+      }
     } catch (err) {
       formEl.innerHTML = `<div class="xnd-gen-empty">${esc(err.message)}</div>`;
       setStatus(err.message, "err");
@@ -1301,7 +1436,10 @@ export function installGenerationModes({ shell, getDirectorUI }) {
   function renderGallery() {
     const kinds = { image: "image", audio: "audio", enhance: "video" };
     const wanted = kinds[activeMode];
-    const items = results.filter((r) => r.kind === wanted || (wanted === "image" && r.kind !== "audio" && r.kind !== "video"));
+    const items = results.filter((r) => !hiddenResultKeys.has(fileKey(r))
+      // v0.44.27：视频生成成片只属于「素材视频」，绝不出现在插帧放大的生成结果栏
+      && (wanted !== "enhance" || !finalVideoKeys.has(fileKey(r)))
+      && (r.kind === wanted || (wanted === "image" && r.kind !== "audio" && r.kind !== "video")));
     galleryEl.innerHTML = "";
     if (!items.length) {
       galleryEl.innerHTML = `<div class="xnd-gen-empty">${esc(t("暂无生成结果。点上方「生成」开始，或点「刷新」载入最近输出。", "No outputs yet. Click Generate or Refresh."))}</div>`;
@@ -1317,7 +1455,7 @@ export function installGenerationModes({ shell, getDirectorUI }) {
       card.dataset.fileKey = key;
       const url = viewUrl(entry);
       let thumb = "";
-      if (entry.kind === "image") thumb = `<img src="${esc(url)}" alt="${esc(entry.filename)}" loading="lazy">`;
+      if (entry.kind === "image") thumb = `<img src="${esc(url)}" alt="${esc(entry.filename)}">`;
       else if (entry.kind === "audio") thumb = `<audio controls preload="none" src="${esc(url)}"></audio>`;
       else thumb = `<video controls preload="metadata" src="${esc(url)}"></video>`;
       const kindText = entry.kind === "audio" ? t("音频", "Audio") : entry.kind === "video" ? t("视频", "Video") : t("图片", "Image");
@@ -1326,12 +1464,12 @@ export function installGenerationModes({ shell, getDirectorUI }) {
           <span class="xnd-gen-kind">${esc(kindText)}</span>
           ${isImported ? `<span class="xnd-gen-badge">${esc(t("已导入", "Imported"))}</span>` : ""}
           <input type="checkbox" class="xnd-sel-box" ${rsel ? "checked" : ""} title="${esc(t("选中后可批量删除", "Select for batch delete"))}">
-          <span class="xnd-gen-overlay">${esc(t("点击导入导演台素材", "Click to import into director"))}</span>
+          <span class="xnd-gen-overlay">${esc(t("点右下角「导入素材」导入导演台", "Use Import at bottom right"))}</span>
         </div>
         <div class="xnd-gen-card-foot">
           <span class="xnd-gen-name" title="${esc(entry.filename)}">${esc(entry.filename)}</span>
           <button type="button" class="xnd-gen-import">${esc(isImported ? t("已导入", "Imported") : t("导入素材", "Import"))}</button>
-          <button type="button" class="xnd-del-btn" title="${esc(t("从生成结果栏删除（含项目文件）", "Delete from results (and project file)"))}">×</button>
+          <button type="button" class="xnd-del-btn" title="${esc(t("从硬盘永久删除此生成结果", "Permanently delete this result from disk"))}">×</button>
         </div>`;
       card.querySelector(".xnd-sel-box").addEventListener("click", (e) => {
         e.stopPropagation();
@@ -1352,10 +1490,6 @@ export function installGenerationModes({ shell, getDirectorUI }) {
         await importToDirector(entry);
       };
       card.querySelector(".xnd-gen-import").addEventListener("click", doImport);
-      card.addEventListener("click", (e) => {
-        if (e.target.closest("audio,video,button")) return;
-        doImport(e);
-      });
       galleryEl.appendChild(card);
     }
     if (selectedResults.size) {
@@ -1401,11 +1535,14 @@ export function installGenerationModes({ shell, getDirectorUI }) {
     }
   }
 
-  async function applyPresetEntry(item, card) {
-    const type = currentToolType();
+  async function applyPresetEntry(item, card, opts = {}) {
+    // v0.44.17：opts.type/opts.mode 由一键生成传入（批次启动时捕获），
+    // 用户中途切换模块不再影响预置提示词的填入目标。
+    const type = opts.type || currentToolType();
     if (!type) return;
-    const promptField = activeMode === "audio" ? "instruct" : "prompt";
-    if (!formEl.querySelector(`[data-gen-field="${promptField}"]`)) await loadAndRenderForm();
+    const mode = opts.mode || activeMode;
+    const promptField = mode === "audio" ? "instruct" : "prompt";
+    if (renderedFormType !== type) await loadAndRenderForm(type);
     const setField = (name, value) => {
       const el = formEl.querySelector(`[data-gen-field="${name}"]`);
       if (!el) return false;
@@ -1427,9 +1564,9 @@ export function installGenerationModes({ shell, getDirectorUI }) {
   }
 
   /** 从故事看板导出提示词到对应生成模块（moss/qwen → 图像生成；voice → 音频生成）。 */
-  function exportPrompts(kind, items) {
+  function exportPrompts(kind, items, boardResolution) {
     // v0.32.1：故事看板「H3 投喂原文」标签直接导出到视频生成分段提示词
-    if (kind === "h3") return exportH3Prompts(items);
+    if (kind === "h3") return exportH3Prompts(items, boardResolution);
     const target = PRESET_TARGETS[kind];
     if (!target || !Array.isArray(items) || !items.length) return false;
     const cleaned = items
@@ -1440,6 +1577,21 @@ export function installGenerationModes({ shell, getDirectorUI }) {
     writeJSON(STATE_KEYS.presets, presetsByType);
     activeTool[target.mode] = target.type;
     writeJSON(STATE_KEYS.tools, activeTool);
+    // 故事看板选中的画幅 / 百万像素预算同步到图像生成表单（此前只同步给视频 H3 导出）
+    if (boardResolution && (boardResolution.aspectRatio || boardResolution.megapixels)) {
+      const saved = allParams[target.type] || (allParams[target.type] = {});
+      if (boardResolution.aspectRatio) {
+        saved.aspect_ratio = boardResolution.aspectRatio;
+        const el = formEl.querySelector('[data-gen-field="aspect_ratio"]');
+        if (el) el.value = boardResolution.aspectRatio;
+      }
+      if (boardResolution.megapixels) {
+        saved.megapixels = boardResolution.megapixels;
+        const el = formEl.querySelector('[data-gen-field="megapixels"]');
+        if (el) el.value = String(boardResolution.megapixels);
+      }
+      writeJSON(STATE_KEYS.params, allParams);
+    }
     setMode(target.mode);
     const label = target.mode === "audio" ? t("自定义音色", "Voice Gen")
       : (target.type === "xiaoneng_Moss" ? t("moss 图像", "Moss") : t("Qwen2.1 图像", "Qwen2.1"));
@@ -1448,9 +1600,21 @@ export function installGenerationModes({ shell, getDirectorUI }) {
   }
 
   /** 故事看板 H3 投喂原文 → 视频生成分段提示词（含每段时长＋资产槽），免去导演包导入往返。 */
-  async function exportH3Prompts(items) {
+  async function exportH3Prompts(items, boardResolution) {
     const ui = typeof getDirectorUI === "function" ? getDirectorUI() : null;
     if (!ui || !ui.state) return false;
+    // 故事板选中的画幅 / MP 同步到视频生成时间线，确保两侧 W×H 完全一致
+    if (boardResolution && (boardResolution.aspectRatio || boardResolution.megapixels)) {
+      try {
+        if (typeof ui.applyResolutionSelector === "function") {
+          ui.applyResolutionSelector(boardResolution.aspectRatio || null, boardResolution.megapixels || null);
+          ui.sync?.(false);
+        } else if (ui.state.resolution) {
+          if (boardResolution.aspectRatio) ui.state.resolution.aspectRatio = boardResolution.aspectRatio;
+          if (boardResolution.megapixels) ui.state.resolution.megapixels = boardResolution.megapixels;
+        }
+      } catch (_) { /* 分辨率同步失败不阻断提示词导出 */ }
+    }
     const cleaned = (Array.isArray(items) ? items : [])
       .map((x) => ({
         name: String(x?.name || ""),
@@ -1469,7 +1633,9 @@ export function installGenerationModes({ shell, getDirectorUI }) {
     let cursor = 0;
     const next = cleaned.map((item, i) => {
       const old = existing[i] || {};
-      const seg = { ...old, prompt: item.prompt };
+      // v0.45.0：绝不沿用上一版/手工导入留下的段槽——它们曾把整段参考清单
+      // 换成残缺子集（例如只剩一张宿舍图），下面按提示词全局号重建。
+      const seg = { ...old, prompt: item.prompt, images: [], audios: [] };
       const secs = Number.isFinite(item.seconds) && item.seconds > 0 ? item.seconds : null;
       if (secs) {
         const len = Math.max(5, Math.round(secs * fps));
@@ -1499,47 +1665,111 @@ export function installGenerationModes({ shell, getDirectorUI }) {
     // 人物脸与台词声音逐段漂移（人物混乱、台词混乱的根因）。
     const refs = next.map((seg) => {
       const p = String(seg.prompt || "");
-      const pics = [...new Set([...p.matchAll(/<Picture (\d+)>/g)].map((m) => Number(m[1])))].sort((a, b) => a - b);
-      const auds = [...new Set([...p.matchAll(/<audio (\d+)>/g)].map((m) => Number(m[1])))].sort((a, b) => a - b);
+      const pics = [...new Set([...p.matchAll(/<Picture\s+(\d+)\s*>/gi)].map((m) => Number(m[1])))].sort((a, b) => a - b);
+      const auds = [...new Set([...p.matchAll(/<audio\s+(\d+)\s*>/gi)].map((m) => Number(m[1])))].sort((a, b) => a - b);
       return { pics, auds };
     });
+    const globalIndexOf = (asset, kind) => {
+      if (!asset) return 0;
+      const explicit = Number(asset.globalIndex);
+      if (Number.isInteger(explicit) && explicit > 0) return explicit;
+      const name = String(asset.name || asset.file || "");
+      const m = kind === "audios"
+        ? /(?:^|[\\/])音频(\d+)/.exec(name)
+        : /(?:^|[\\/])(?:图|Picture|picture|asset_)(\d+)/i.exec(name);
+      // H3 <audio N> 为 1 基插入序，项目「音频K」对应 <audio K+1>
+      const idx = m ? Number(m[1]) + (kind === "audios" ? 1 : 0) : 0;
+      return idx > 0 && idx <= (kind === "audios" ? 3 : 9) ? idx : 0;
+    };
+    const backfillIndex = (pool, kind) => {
+      for (const a of pool || []) {
+        const idx = globalIndexOf(a, kind);
+        if (idx > 0) a.globalIndex = idx;
+      }
+    };
+    backfillIndex(ui.state.images, "images");
+    backfillIndex(ui.state.audios, "audios");
+    let slotsOk = false;
     try {
       const resp = await fetch("/xiaoneng-director/project/asset-slots", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ refs }),
       });
+      if (resp.ok === false) throw new Error(`asset-slots HTTP ${resp.status}`);
       const payload = await resp.json();
-      if (payload?.ok) {
-        for (const im of payload.images || []) {
-          if (!ui.state.images.some((a) => a.file === im.file)) ui.state.images.push(im);
+      if (!payload?.ok || !Array.isArray(payload.seg)) throw new Error(payload?.error || "invalid asset-slots response");
+      const mergePool = (pool, incoming, kind) => {
+        const remap = new Map();
+        for (const asset of incoming || []) {
+          const idx = globalIndexOf(asset, kind);
+          if (idx > 0) asset.globalIndex = idx;
+          const hit = pool.find((a) => a.file === asset.file);
+          if (!hit) { pool.push(asset); continue; }
+          // v0.44.21：提示词保留全局号后，运行时靠 globalIndex 对回局部槽位——
+          // 旧池里同文件条目（此前导出/导入留下的）补记一次资产号；段槽引用改指向池里保留的 id。
+          if (Number(asset.globalIndex) > 0 && !(Number(hit.globalIndex) > 0)) hit.globalIndex = asset.globalIndex;
+          if (String(hit.id) !== String(asset.id)) remap.set(String(asset.id), hit.id);
         }
-        for (const au of payload.audios || []) {
-          if (!ui.state.audios.some((a) => a.file === au.file)) ui.state.audios.push(au);
-        }
-        (payload.seg || []).forEach((pair, i) => {
-          if (!next[i]) return;
-          next[i].images = (pair[0] || []).slice(0, 9);
-          next[i].audios = (pair[1] || []).slice(0, 3);
-        });
-      }
-    } catch (_) { /* 无项目或端点缺失时保持旧行为 */ }
-    // v0.44.6：H3 的 <Picture N>/<audio N> 按「段内插入序」解析（merge_indexed_refs
-    // 语义：段素材箱按拖拽顺序逐槽覆盖全局库），而看板提示词写的是全局资产号——
-    // 稀疏引用（如只引 图1/图3/图4）会让 <Picture 3> 落到第 3 槽＝图4，脸与道具错位、
-    // 同一人物占两槽＝人物重复。导出时把每段提示词的全局号重写为段内连续局部号，
-    // 并把素材池按资产号去重排序（重复导入的同名资产只留一个，避免同脸双槽）。
-    try {
-      const relabel = (p, pics, auds) => {
-        let out = String(p || "");
-        pics.forEach((g, i) => { out = out.split(`<Picture ${g}>`).join(`<Picture ${i + 1}>`); });
-        auds.forEach((m, j) => { out = out.split(`<audio ${m}>`).join(`<audio ${j + 1}>`); });
-        return out;
+        return remap;
       };
-      next.forEach((seg, i) => {
-        const r = refs[i] || { pics: [], auds: [] };
-        seg.prompt = relabel(seg.prompt, r.pics, r.auds);
+      const imgRemap = mergePool(ui.state.images, payload.images, "images");
+      const audRemap = mergePool(ui.state.audios, payload.audios, "audios");
+      const keptId = (remap, id) => (remap.has(String(id)) ? remap.get(String(id)) : id);
+      (payload.seg || []).forEach((pair, i) => {
+        if (!next[i]) return;
+        next[i].images = (pair[0] || []).map((id) => keptId(imgRemap, id)).slice(0, 9);
+        next[i].audios = (pair[1] || []).map((id) => keptId(audRemap, id)).slice(0, 3);
       });
+      slotsOk = true;
+    } catch (err) {
+      // v0.45.0：端点失败不再静默留下旧槽/空槽——用本地素材池按全局号重建，
+      // 并如实提示用户补齐缺失资产，绝不让错槽进入 H3 编码。
+      console.warn("[XiaonengDirector] asset-slots failed, rebuilding from local pool", err);
+      setStatus(t("素材槽服务不可用，已按本地素材池重建参考槽；如有缺失请补齐资产。", "Asset-slot service unavailable; rebuilt from local pool."), "err");
+    }
+    if (!slotsOk) {
+      const byGlobal = (pool, kind) => {
+        const map = new Map();
+        for (const a of pool || []) {
+          const idx = globalIndexOf(a, kind);
+          if (idx > 0 && !map.has(idx)) map.set(idx, a.id);
+        }
+        return map;
+      };
+      const imgMap = byGlobal(ui.state.images, "images");
+      const audMap = byGlobal(ui.state.audios, "audios");
+      next.forEach((seg, i) => {
+        seg.images = refs[i].pics.map((n) => imgMap.get(n)).filter(Boolean).slice(0, 9);
+        seg.audios = refs[i].auds.map((n) => audMap.get(n)).filter(Boolean).slice(0, 3);
+      });
+    }
+    // v0.45.0：换人/换音色段切断画面与音频延续（上一段的母亲尾帧/声线不得带入林远段）。
+    const audioSignature = (seg) => (seg.audios || []).map((id) => String(id)).join(",");
+    for (let i = 1; i < next.length; i++) {
+      if (audioSignature(next[i]) !== audioSignature(next[i - 1])) {
+        next[i].continuityFromPrev = false;
+        next[i].guideFrames = 0;
+      }
+    }
+    // 提交前自检：提示词里的全局号必须在合并后的池里有对应资产（悬空标签会被
+    // 后端剥除，但这里先明确告知用户，避免静默少图/少音色）。
+    const missing = [];
+    const imgGlobals = new Set((ui.state.images || []).map((a) => globalIndexOf(a, "images")));
+    const audGlobals = new Set((ui.state.audios || []).map((a) => globalIndexOf(a, "audios")));
+    refs.forEach((r, i) => {
+      for (const n of r.pics) if (!imgGlobals.has(n)) missing.push(`S${i + 1}:<Picture ${n}>`);
+      for (const n of r.auds) if (!audGlobals.has(n)) missing.push(`S${i + 1}:<audio ${n}>`);
+    });
+    if (missing.length) {
+      console.warn("[XiaonengDirector] unresolved H3 asset labels", missing);
+      setStatus(t("提示词占位符缺少对应资产，将由后端忽略：", "Unresolved H3 asset labels: ") + missing.join(", "), "err");
+    }
+    // v0.44.21：不再把提示词里的全局号（<Picture 3>/<audio 2>）改写成段内 1,2,3…——
+    // 投喂原文、视频生成提示词与最终编码必须同号。H3 按编码引用项的插入序解析占位符，
+    // 由后端 _localize_prompt_references 在编码前按素材条目的 globalIndex 映射成段内局部号；
+    // 这里只把素材池按全局号去重排序（同一资产只留一个池条目，避免同脸双槽）。
+    try {
       // v0.44.8：提示词卫生清洗——三类导致 H3 误读的残留写法：
       // ① 主体标签后的裸名括注（<Subject 1>（陈默）、<Subject 2>(S2)）：H3 把括注名字
       //    当成无参考图的独立人物/声音锚点，从上下文再实例化一个「陈默」→ 同框两个陈默；
@@ -1560,19 +1790,31 @@ export function installGenerationModes({ shell, getDirectorUI }) {
         if (tags.length <= 1 && /两人|双人/.test(b) && !/她|各自|同时|一起|相碰|对坐|并肩/.test(b)) {
           b = b.replace(/双人/g, "单人").replace(/两人/g, "一人");
         }
-        const spk = /<Subject (\d+)>严格对口型/.exec(b);
-        if (spk && b.includes("<d>")) {
-          b = b.split("<d>").join(`<Subject ${spk[1]}> 开口说话，对口型：<d>`);
-        }
         return b;
       };
       next.forEach((seg) => {
         let p = String(seg.prompt || "");
-        p = p.replace(/<Subject (\d+)>(（[^）]{1,16}）)/g, "<Subject $1>");
+        p = p.replace(/<Subject (\d+)>(（(?!人声 )[^）]{1,16}）)/g, "<Subject $1>");
         p = p.replace(/<Subject (\d+)\((S\d+)\)/g, "<Subject $1>");
-        // v0.44.10 ④ 字幕抑制句改正向：旧句含否定词根「文字/显示」，H3 词根敏感会
-        //    把台词真画成烧录字幕（D26 同型）；技能 v1.6.64 已改正向写法，此处兼容旧看板。
-        p = p.split("台词仅驱动口型，画面不显示任何文字。").join("台词仅驱动口型，画面保持纯摄影影像。");
+        // v0.45.0 词根级清洗：H3 对中文词根极敏感，「台词/口型/说话/静默/字幕」
+        // 等工程指令会被画进画面（实测烧录字幕「明角过年我就回家」）。
+        // 删除这些中文指令，只保留 <Subject N> / <Picture N> / <audio N> / <d> 结构。
+        p = p.replace(/人声时段\s*[\d:.]+\s*至\s*[\d:.]+\s*[，,]?\s*其余时间画面安静[。.]?/g, "");
+        p = p.replace(/台词时段\s*[\d:.]+\s*至\s*[\d:.]+\s*[，,]?\s*其余时间画面安静[。.]?/g, "");
+        p = p.replace(/<Subject (\d+)>严格对口型（lip-sync）[；;]?/g, "");
+        p = p.replace(/<Subject (\d+)>严格对口型[；;]?/g, "");
+        p = p.replace(/声音仅驱动口型[，,]画面保持纯摄影影像[。.]?/g, "");
+        p = p.replace(/台词仅驱动口型[，,]画面(?:不显示任何文字|保持纯摄影影像)[。.]?/g, "");
+        p = p.replace(/本段没有台词[，,]画面中没有人开口[，,]只保留环境声[。.]?/g, "");
+        p = p.replace(/口型锁定[：:]画面中人物保持闭口[，,]不做说话或口型动作[。.]?/g, "");
+        // 保留 <audio N> 全局占位符（段槽与后端编码靠它锚定），只删中文说话指令词根。
+        p = p.replace(/<Subject (\d+)>\s*（人声\s*(<audio \d+>)）\s*开口说话[，,]对口型[：:]/g, "<Subject $1> $2");
+        p = p.replace(/<Subject (\d+)>\s*\((<audio \d+>)\)\s*开口说话[，,]对口型[：:]/g, "<Subject $1> $2");
+        p = p.replace(/<Subject (\d+)>\s*开口说话[，,]对口型[：:]/g, "<Subject $1>");
+        p = p.replace(/（仅作为声音参考）/g, "");
+        p = p.replace(/参考音频仅取声音特征[。.]?/g, "");
+        p = p.replace(/，仅作为声音参考，不复制原声音内容/g, "");
+        p = p.replace(/：reference\s*-\s*仅作为声音参考[，,]?不复制原声音内容[。.]?/g, "");
         const persons = personsOf(p);
         p = p.split(/\n(?=\[Shot \d+\])/).map((b) => cleanShotBlock(b, persons)).join("\n");
         seg.prompt = p;
@@ -1593,7 +1835,7 @@ export function installGenerationModes({ shell, getDirectorUI }) {
       const canon = (pool, keyFn) => {
         const groups = new Map();
         for (const a of pool || []) {
-          const k = keyFn(a.name);
+          const k = keyFn(a);
           if (!groups.has(k)) groups.set(k, []);
           groups.get(k).push(a);
         }
@@ -1604,9 +1846,9 @@ export function installGenerationModes({ shell, getDirectorUI }) {
         }
         return out;
       };
-      ui.state.images = canon(ui.state.images, numKey);
-      ui.state.audios = canon(ui.state.audios, aKey);
-    } catch (_) { /* 重写失败时保持旧提示词 */ }
+      ui.state.images = canon(ui.state.images, (a) => (Number(a.globalIndex) > 0 ? Number(a.globalIndex) : numKey(a.name)));
+      ui.state.audios = canon(ui.state.audios, (a) => (Number(a.globalIndex) > 0 ? Number(a.globalIndex) : aKey(a.name)));
+    } catch (_) { /* 排序失败时保持旧素材池 */ }
     if (typeof ui._reflowSegments === "function") {
       ui._reflowSegments(next, 0);
     } else {
@@ -1614,7 +1856,10 @@ export function installGenerationModes({ shell, getDirectorUI }) {
       try { ui.sync?.(); ui.render?.(); } catch (_) {}
     }
     setMode("video");
-    setStatus(t("已导出 ", "Exported ") + cleaned.length + t(" 条 H3 提示词到视频生成分段提示词", " H3 prompts into video segment prompts"), "ok");
+    const rw = Math.round(Number(ui.widthWidget?.value) || 0);
+    const rh = Math.round(Number(ui.heightWidget?.value) || 0);
+    setStatus(t("已导出 ", "Exported ") + cleaned.length + t(" 条 H3 提示词到视频生成分段提示词", " H3 prompts into video segment prompts")
+      + (rw && rh ? t(`（分辨率已同步 ${rw}×${rh}）`, ` (resolution synced to ${rw}×${rh})`) : ""), "ok");
     return true;
   }
 
@@ -1676,7 +1921,7 @@ export function installGenerationModes({ shell, getDirectorUI }) {
         <div class="xnd-source-foot">
           <span class="xnd-source-name" title="${esc(entry.filename)}">${esc(entry.filename)}</span>
           <button type="button" class="xnd-source-add" title="${esc(t("载入到上传视频文件", "Load into the video upload field"))}">+</button>
-          <button type="button" class="xnd-del-btn" title="${esc(t("从素材视频栏删除（含项目文件）", "Delete from source list (and project file)"))}">×</button>
+          <button type="button" class="xnd-del-btn" title="${esc(t("从硬盘永久删除此素材视频", "Permanently delete this source video from disk"))}">×</button>
         </div>`;
       card.querySelector(".xnd-sel-box").addEventListener("click", (e) => {
         e.stopPropagation();
@@ -1709,10 +1954,28 @@ export function installGenerationModes({ shell, getDirectorUI }) {
     }
   }
 
-  function pushSourceVideo(entry) {
+  function pushSourceVideo(entry, opts = {}) {
     if (!entry?.filename) return false;
     const key = fileKey(entry);
-    if (sourceVideos.some((v) => fileKey(v) === key)) return false;
+    // 物理删除后 hiddenResultKeys 防止磁盘刷新把已删素材重新带回；
+    // 只有新一次生成实时推入（opts.revive !== false）才解除隐藏。
+    if (hiddenResultKeys.has(key)) {
+      if (opts.revive === false) return false;
+      hiddenResultKeys.delete(key);
+      saveHiddenResults();
+    }
+    // v0.44.27：视频生成成片只进「素材视频」——登记来源，并从生成结果/选中态摘除。
+    markFinalVideos([entry]);
+    let dropped = false;
+    for (let i = results.length - 1; i >= 0; i--) {
+      if (fileKey(results[i]) === key) { results.splice(i, 1); dropped = true; }
+    }
+    if (selectedResults.delete(key)) dropped = true;
+    if (sourceVideos.some((v) => fileKey(v) === key)) {
+      if (!opts.silent) renderSourceGallery();
+      if (dropped && !opts.silent) renderGallery();
+      return false;
+    }
     sourceVideos.unshift({
       filename: entry.filename,
       subfolder: String(entry.subfolder || ""),
@@ -1721,7 +1984,10 @@ export function installGenerationModes({ shell, getDirectorUI }) {
     });
     if (sourceVideos.length > 40) sourceVideos.length = 40;
     writeJSON(STATE_KEYS.sourceVideos, sourceVideos);
-    renderSourceGallery();
+    if (!opts.silent) {
+      renderSourceGallery();
+      if (dropped) renderGallery();
+    }
     return true;
   }
 
@@ -1750,30 +2016,81 @@ export function installGenerationModes({ shell, getDirectorUI }) {
 
   async function deleteEntries(which, entries) {
     if (!entries.length) return;
-    let failed = 0;
-    for (const entry of entries) {
+    if (!window.confirm(t(
+      `将从硬盘永久删除 ${entries.length} 个文件？此操作不可撤销。`,
+      `Permanently delete ${entries.length} file(s) from disk? This cannot be undone.`))) return false;
+    // 删除即物理删除：即使同一文件同时出现在「素材视频」和「生成结果」栏，
+    // 也调用后端真实 unlink；成功后两个栏位与批次/已导入映射同步清理。
+    const deleteFile = async (entry) => {
+      const kind = entry.kind === "audio" ? "audio" : entry.kind === "image" ? "image" : "video";
       try {
-        const kind = entry.kind === "audio" ? "audio" : entry.kind === "image" ? "image" : "video";
         const resp = await api.fetchApi("/xiaoneng-director/project/file-delete", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ kind, filename: entry.filename, subfolder: entry.subfolder || "" }),
         });
         const payload = await resp.json().catch(() => ({}));
-        if (!resp.ok || payload?.ok === false) failed++;
-      } catch (_) { failed++; }
+        if (resp.ok && payload?.ok !== false) return { ok: true };
+        if (resp.status === 404 && payload?.error === "not found") return { ok: true, alreadyGone: true };
+        return { ok: false, error: payload?.error || `HTTP ${resp.status}` };
+      } catch (err) { return { ok: false, error: err?.message || String(err) }; }
+    };
+    const succeeded = new Set();
+    let alreadyGone = 0;
+    const pending = [...entries];
+    let lastError = "";
+    // Windows：预览中的 <img>/<video> 可能短暂占着文件句柄（WinError 32），
+    // 退避重试；仍失败的保留 UI 条目并如实报错，绝不假装已经删除。
+    for (let attempt = 0; attempt < 4 && pending.length; attempt++) {
+      if (attempt) await new Promise((resolve) => setTimeout(resolve, 300));
+      for (let i = pending.length - 1; i >= 0; i--) {
+        const entry = pending[i];
+        const res = await deleteFile(entry);
+        if (res.ok) {
+          succeeded.add(fileKey(entry));
+          if (res.alreadyGone) alreadyGone++;
+          pending.splice(i, 1);
+        } else {
+          lastError = res.error || lastError;
+        }
+      }
     }
-    const keys = new Set(entries.map(fileKey));
-    for (let i = sourceVideos.length - 1; i >= 0; i--) if (keys.has(fileKey(sourceVideos[i]))) sourceVideos.splice(i, 1);
-    for (let i = results.length - 1; i >= 0; i--) if (keys.has(fileKey(results[i]))) results.splice(i, 1);
-    for (const k of [...selectedSource]) if (keys.has(k)) selectedSource.delete(k);
-    for (const k of [...selectedResults]) if (keys.has(k)) selectedResults.delete(k);
-    writeJSON(STATE_KEYS.sourceVideos, sourceVideos);
-    renderSourceGallery();
-    renderGallery();
-    setStatus(failed
-      ? t("删除失败文件数：", "Failed deletes: ") + failed
-      : t("已删除：", "Deleted: ") + entries.length, failed ? "err" : "ok");
+    if (succeeded.size) {
+      for (let i = sourceVideos.length - 1; i >= 0; i--) if (succeeded.has(fileKey(sourceVideos[i]))) sourceVideos.splice(i, 1);
+      for (let i = results.length - 1; i >= 0; i--) if (succeeded.has(fileKey(results[i]))) results.splice(i, 1);
+      for (const k of [...selectedSource]) if (succeeded.has(k)) selectedSource.delete(k);
+      for (const k of [...selectedResults]) if (succeeded.has(k)) selectedResults.delete(k);
+      // 删除整条链路：一键生成的批次记录里同步移除这些结果，一键导入不会再
+      // 把已删除的图片带进视频生成素材；同时清掉「已导入」映射与隐藏集合，
+      // 防止磁盘扫描/项目切换把旧文件复活（同名新文件生成时再解除隐藏）。
+      for (const batch of batchResults) {
+        if (Array.isArray(batch.entries)) batch.entries = batch.entries.filter((e) => !succeeded.has(fileKey(e)));
+      }
+      for (const k of succeeded) {
+        hiddenResultKeys.add(k);
+        finalVideoKeys.delete(k);
+        enhanceOutputKeys.delete(k);
+        delete importedMap[k];
+        delete importedIdMap[k];
+      }
+      saveHiddenResults();
+      saveFinalVideoKeys();
+      saveEnhanceOutputKeys();
+      writeJSON(STATE_KEYS.sourceVideos, sourceVideos);
+      writeJSON(STATE_KEYS.imported, importedMap);
+      writeJSON(STATE_KEYS.importedIds, importedIdMap);
+      renderSourceGallery();
+      renderGallery();
+    }
+    if (pending.length) {
+      setStatus(t("删除失败（文件仍留在硬盘）：", "Delete failed (files remain on disk): ")
+        + pending.length + (lastError ? ` · ${lastError}` : ""), "err");
+      return false;
+    }
+    setStatus(alreadyGone && alreadyGone === succeeded.size
+      ? t("文件已不存在于硬盘：", "Already absent from disk: ") + succeeded.size
+      : t("已从硬盘永久删除：", "Permanently deleted from disk: ") + succeeded.size, "ok");
+    return true;
   }
 
   /** 把素材视频上传到 input 目录并自动填入插帧放大的「上传视频文件」控件。 */
@@ -1848,11 +2165,22 @@ export function installGenerationModes({ shell, getDirectorUI }) {
     return found;
   }
 
-  function pushResults(entries) {
+  function pushResults(entries, opts = {}) {
     let added = 0;
+    // refreshResults 回读磁盘/历史时不得把已删除（隐藏）的结果重新带回列表；
+    // 只有新一次生成实时推送的产物才解除同名文件的隐藏标记。
+    const revive = opts.revive !== false;
     for (const entry of entries) {
       const key = fileKey(entry);
+      // 新产出的文件必须可见：即使此前删过同名文件（save_prefix 固定时文件名
+      // 会复用，如「图5 · 旧智能手机_00001_.png」），新一次生成也要解除隐藏。
+      if (hiddenResultKeys.has(key) && revive) {
+        hiddenResultKeys.delete(key);
+        saveHiddenResults();
+      }
+      if (hiddenResultKeys.has(key)) continue;
       if (results.some((r) => fileKey(r) === key)) continue;
+      if (!entry._v) entry._v = Date.now();
       results.unshift(entry);
       added++;
     }
@@ -1894,8 +2222,48 @@ export function installGenerationModes({ shell, getDirectorUI }) {
         } catch (_) {}
       }
       collected.sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+      // v0.44.27：项目 video/ 目录里既有视频生成成片也有插帧放大产物——按 /history 的
+      // 产出节点来源区分：导演台节点成片只归「素材视频」；插帧放大产物只归「生成结果」。
+      let origins = new Map();
+      if (collected.some((f) => f.kind === "video")) {
+        try {
+          const hResp = await fetch("/history?max_items=64", { cache: "no-store" });
+          if (hResp.ok) origins = collectHistoryVideoOrigins(await hResp.json());
+        } catch (_) {}
+      }
+      const kept = [];
+      let sourceChanged = false;
+      for (const file of collected) {
+        if (file.kind !== "video") { kept.push(file); continue; }
+        const key = fileKey(file);
+        const origin = videoOriginKind(origins.get(key));
+        if (origin === "final") {
+          markFinalVideos([file]);
+          pushSourceVideo(file, { silent: true, revive: false });
+          sourceChanged = true;
+          continue;
+        }
+        if (origin === "enhance" || enhanceOutputKeys.has(key)) {
+          if (origin === "enhance") markEnhanceOutputs([file]);
+          // 旧版成片轮询曾把插帧放大自己的输出也推入素材视频栏；来源明确时纠正回生成结果栏
+          if (sourceVideos.some((v) => fileKey(v) === key)) {
+            sourceVideos = sourceVideos.filter((v) => fileKey(v) !== key);
+            selectedSource.delete(key);
+            sourceChanged = true;
+          }
+        }
+        // history 已轮转但仍在成片登记里的文件同样不出现在生成结果栏
+        if (finalVideoKeys.has(key)) {
+          pushSourceVideo(file, { silent: true, revive: false });
+          sourceChanged = true;
+          continue;
+        }
+        kept.push(file);
+      }
       results.length = 0;
-      pushResults(collected);
+      pushResults(kept, { revive: false });
+      if (sourceChanged) writeJSON(STATE_KEYS.sourceVideos, sourceVideos);
+      renderSourceGallery();
       renderGallery();
       return;
     }
@@ -1915,18 +2283,32 @@ export function installGenerationModes({ shell, getDirectorUI }) {
         const prompt = Array.isArray(promptRaw) ? (promptRaw[2] || {}) : (promptRaw || {});
         const matchedType = Object.values(prompt).find((n) => ALL_NODE_TYPES.includes(n?.class_type))?.class_type;
         if (!matchedType) continue;
-        pushResults(extractOutputs(item.outputs, matchedType));
+        const entries = extractOutputs(item.outputs, matchedType);
+        if (matchedType === "xiaoneng_FrameInterpUpscale") markEnhanceOutputs(entries);
+        pushResults(entries, { revive: false });
       }
     } catch (_) {}
   }
 
   /** 把一条生成结果导入导演台素材库（图片/音频/参考视频）。 */
-  async function importToDirector(entry) {
+  async function importToDirector(entry, opts = {}) {
     const ui = typeof getDirectorUI === "function" ? getDirectorUI() : null;
     if (!ui?.state) {
       setStatus(t("导演台尚未载入，请切回「视频生成」等待界面就绪后再导入。", "Director is not loaded yet."), "err");
       return null;
     }
+    const key = fileKey(entry);
+    // 已删除/已不在结果列表里的产物不再进入导演台（防止批次记录或旧映射复活）。
+    if (hiddenResultKeys.has(key) || !results.some((r) => fileKey(r) === key)) {
+      setStatus(t("该生成结果已删除，已跳过导入：", "Deleted output skipped: ") + entry.filename, "err");
+      return null;
+    }
+    // 已导入过的素材直接复用原素材 id，避免重复上传/重复进入素材库
+    // （素材已在导演台里被移除时旧 id 不再有效，重新上传一份）。
+    if (importedMap[key] === true && importedIdMap[key] && directorHasAsset(ui, entry.kind, importedIdMap[key])) {
+      return importedIdMap[key];
+    }
+    const autoAssignSegment = opts.autoAssignSegment !== false;
     setStatus(t("正在导入：", "Importing: ") + entry.filename);
     try {
       const srcResp = await fetch(viewUrl(entry), { cache: "no-store" });
@@ -1957,15 +2339,21 @@ export function installGenerationModes({ shell, getDirectorUI }) {
           width: info.width || 0, height: info.height || 0,
         });
         const segs = state.segmentConfig?.segments || [];
-        if (state.segmentConfig?.count === 1 && segs[0] && segs[0].images.length < 30) segs[0].images.push(assetId);
+        if (autoAssignSegment && state.segmentConfig?.count === 1 && segs[0] && segs[0].images.length < 30) segs[0].images.push(assetId);
       } else if (entry.kind === "audio") {
         if (!info.hasAudio) throw new Error(t("文件不含音频轨道", "No audio track in file"));
+        // 导入音频继承已有音频模式（如用户已切到「对白·原音锁定」，批量导入保持同一模式），
+        // 无已有音频时默认 reference。
+        const prevAudioMode = state.audios[state.audios.length - 1]?.audioMode;
+        const audioMode = opts.audioMode === "locked" || opts.audioMode === "reference"
+          ? opts.audioMode
+          : (prevAudioMode === "locked" ? "locked" : "reference");
         state.audios.push({
           id: assetId, file: info.filename, name: entry.filename,
-          duration: info.duration || 0, trimStart: 0, audioMode: "reference",
+          duration: info.duration || 0, trimStart: 0, audioMode,
         });
         const segs = state.segmentConfig?.segments || [];
-        if (state.segmentConfig?.count === 1 && segs[0] && segs[0].audios.length < 20) segs[0].audios.push(assetId);
+        if (autoAssignSegment && state.segmentConfig?.count === 1 && segs[0] && segs[0].audios.length < 20) segs[0].audios.push(assetId);
       } else {
         if (!info.hasVideo) throw new Error(t("文件不含视频轨道", "No video track in file"));
         const clips = state.videoClips || (state.videoClips = []);
@@ -1982,8 +2370,10 @@ export function installGenerationModes({ shell, getDirectorUI }) {
       ui.sync();
       ui.render();
       try { ui.setStatus?.(t("已导入素材：", "Asset imported: ") + entry.filename); } catch (_) {}
-      importedMap[fileKey(entry)] = true;
+      importedMap[key] = true;
+      importedIdMap[key] = assetId;
       writeJSON(STATE_KEYS.imported, importedMap);
+      writeJSON(STATE_KEYS.importedIds, importedIdMap);
       renderGallery();
       setStatus(t("已导入导演台素材：", "Imported to director: ") + entry.filename, "ok");
       return assetId;
@@ -1994,20 +2384,32 @@ export function installGenerationModes({ shell, getDirectorUI }) {
     }
   }
 
+  /** 该素材 id 是否仍真实存在于导演台当前素材库里。 */
+  function directorHasAsset(ui, kind, id) {
+    if (!id) return false;
+    const st = ui?.state || {};
+    const list = kind === "image" ? st.images : kind === "audio" ? st.audios : st.videoClips;
+    return Array.isArray(list) && list.some((a) => a && String(a.id) === String(id));
+  }
+
   // v0.44.13：一键生成 / 一键导入（图像、音频模块）。
   let batchRunning = false;
+  // v0.44.17：顶栏「■ 停止」在批次进行中按下时中止整批（而不是只停当前一条）。
+  let batchAbort = false;
   const batchResults = []; // { name, entries: [结果…] }，按看板导出顺序
 
   /** 一键生成：按看板导出顺序逐条填入提示词并串行生成，记录每条产物。 */
   async function runBatch() {
     if (running || batchRunning) return;
     const type = currentToolType();
+    const mode = activeMode; // v0.44.17：批次锁定启动时的模块与工具，切模块不打断
     const list = type && Array.isArray(presetsByType[type]) ? presetsByType[type] : [];
     if (!list.length) {
       setStatus(t("没有可一键生成的提示词：请先在故事看板点「导出」。", "No prompts for batch: export from the storyboard first."), "err");
       return;
     }
     batchRunning = true;
+    batchAbort = false;
     batchResults.length = 0;
     // v0.44.16（用户指令）：顶栏队列显示总任务数与完成进度 —— 5 张图时
     // 生成第一张显示 1/5、第二张 2/5……全部完成回到「队列空闲」。
@@ -2017,12 +2419,13 @@ export function installGenerationModes({ shell, getDirectorUI }) {
       for (let i = 0; i < list.length; i++) {
         const item = list[i];
         setStatus(t("一键生成 ", "Batch ") + (i + 1) + "/" + list.length + "：" + item.name);
-        await applyPresetEntry(item, null);
+        await applyPresetEntry(item, null, { type, mode });
         const beforeKeys = new Set(results.map(fileKey));
-        await runGeneration();
+        await runGeneration({ type, mode });
+        if (batchAbort) break; // 顶栏停止 → 整批中止，剩余条目不再提交
         setBatch(true, i + 1, list.length);
         const added = results.filter((r) => !beforeKeys.has(fileKey(r)));
-        batchResults.push({ name: item.name, entries: added });
+        batchResults.push({ name: item.name, mode, type, entries: added });
       }
       const okCount = batchResults.filter((b) => b.entries.length > 0).length;
       setStatus(t("一键生成完成：", "Batch done: ") + okCount + "/" + list.length + t(" 成功。点「一键导入」按看板顺序送入视频生成。", " ok — click Batch Import to send to video generation in board order."), okCount === list.length ? "ok" : "err");
@@ -2033,10 +2436,16 @@ export function installGenerationModes({ shell, getDirectorUI }) {
     }
   }
 
-  /** 一键导入：把一键生成的全部结果按看板顺序导入导演台素材库，并按顺序填入空段槽位。 */
+  /**
+   * 一键导入：把一键生成的全部结果按看板顺序导入导演台素材库，并按顺序挂入对应分段的素材槽。
+   * v0.44.21：段槽已有素材（例如先导入了导演包）时不再整条拒收——改为追加挂入，
+   * 同 id 已在槽里不重复，超出槽位上限/没有对应分段的如实计入状态。
+   */
   async function importBatch() {
-    if (!batchResults.length) {
-      setStatus(t("还没有一键生成记录：请先点「一键生成」。", "No batch records yet — run Batch Generate first."), "err");
+    // 只消费当前模块的一键生成批次；图像/音频批次互不串用
+    const batches = batchResults.filter((b) => b.mode === activeMode);
+    if (!batches.length) {
+      setStatus(t("当前模块还没有一键生成记录：请先在本模块点「一键生成」。", "No batch records in this module — run Batch Generate here first."), "err");
       return;
     }
     const ui = typeof getDirectorUI === "function" ? getDirectorUI() : null;
@@ -2044,24 +2453,56 @@ export function installGenerationModes({ shell, getDirectorUI }) {
       setStatus(t("导演台尚未载入，请切回「视频生成」等待界面就绪后再导入。", "Director is not loaded yet."), "err");
       return;
     }
-    const ids = [];
+    // { id, slotKey } | null（null 为失败占位，保持看板顺序不错位）
+    const pending = [];
     let failed = 0;
-    for (const batch of batchResults) {
+    let skipped = 0;
+    for (const batch of batches) {
       for (const entry of batch.entries) {
-        const id = await importToDirector(entry);
-        if (id) ids.push(id); else failed++;
+        const key = fileKey(entry);
+        // 双保险：删除时已清理批次记录，这里再挡一次已删除/已不在结果栏的产物。
+        // 占一个 null 位保持看板顺序不错位：删掉镜 2 的图，镜 3 的图仍进段 3 而不是顶到段 2。
+        if (hiddenResultKeys.has(key) || !results.some((r) => fileKey(r) === key)) { skipped++; pending.push(null); continue; }
+        const slotKey = entry.kind === "audio" || batch.mode === "audio" ? "audios"
+          : entry.kind === "image" || batch.mode === "image" ? "images" : "";
+        // 批量导入统一由下方按看板顺序分配段槽位，关闭单条自动挂首段
+        const id = await importToDirector(entry, { autoAssignSegment: false });
+        if (id) pending.push({ id, slotKey });
+        else { pending.push(null); failed++; }
       }
     }
     const segs = ui.state.segmentConfig?.segments || [];
     let cursor = 0;
+    let assigned = 0;
+    let already = 0;
+    let full = 0;
     for (const seg of segs) {
-      if (cursor >= ids.length) break;
-      const slot = activeMode === "audio" ? seg.audios : seg.images;
-      if (Array.isArray(slot) && slot.length === 0) { slot.push(ids[cursor]); cursor++; }
+      if (cursor >= pending.length) break;
+      const item = pending[cursor];
+      if (!item || !item.slotKey) { cursor++; continue; }
+      const limit = item.slotKey === "images" ? 30 : 20;
+      if (!Array.isArray(seg[item.slotKey])) seg[item.slotKey] = [];
+      const slot = seg[item.slotKey];
+      if (slot.some((id) => String(id) === String(item.id))) {
+        already++;
+      } else if (slot.length < limit) {
+        slot.push(item.id);
+        assigned++;
+      } else {
+        full++;
+      }
+      cursor++;
     }
+    const unpaired = pending.slice(cursor).filter(Boolean).length;
     ui.sync();
     ui.render();
-    setStatus(t("一键导入完成：", "Batch imported: ") + ids.length + t(" 个素材", " assets") + (failed ? t("，失败 ", ", failed ") + failed : "") + t("，已按看板顺序填入空段槽位。", ", assigned to empty segment slots in board order."), failed ? "err" : "ok");
+    setStatus(t("一键导入完成：", "Batch imported: ") + pending.length + t(" 个素材（挂入分段 ", " assets (") + assigned + t(" 个", " assigned")
+      + (already ? t("，已在槽内 ", ", already linked ") + already : "")
+      + (full ? t("，槽位已满 ", ", slots full ") + full : "")
+      + (unpaired ? t("，无对应分段 ", ", no matching segment ") + unpaired : "")
+      + t("）", ")")
+      + (skipped ? t("，已跳过已删除 ", ", skipped deleted ") + skipped : "")
+      + (failed ? t("，失败 ", ", failed ") + failed : ""), failed || full ? "err" : "ok");
   }
 
   /**
@@ -2075,10 +2516,12 @@ export function installGenerationModes({ shell, getDirectorUI }) {
     if (!running) return;
     const promptId = currentPromptId;
     runStopped = "manual";
+    batchAbort = true; // v0.44.17：一键生成进行中按停止 → 整批中止
     setStatus(t("停止中…", "Stopping…"));
     let precise = false;
     let wasRunning = false;
     let unknown = false;
+    let interrupted = false;
     try {
       if (promptId) {
         // 先看这个任务是否还在等待队列里
@@ -2096,13 +2539,33 @@ export function installGenerationModes({ shell, getDirectorUI }) {
               body: JSON.stringify({ delete: [promptId] }),
             });
             precise = true;
-          } else if (inRunning) {
-            // 服务端无法只中断某一个正在执行的任务，只能全局 interrupt
-            wasRunning = true;
-            await fetch("/interrupt", { method: "POST" });
-          } else {
-            unknown = true;
-          }
+           } else if (inRunning) {
+             // 服务端无法只中断某一个正在执行的任务，只能全局 interrupt
+             wasRunning = true;
+             await fetch("/interrupt", { method: "POST" });
+             // 不提前报「已停止」：轮询 history 直到服务端真正发出
+             // execution_interrupted（或超时），否则 UI 会撒谎而 GPU 仍卡在首步。
+             for (let i = 0; i < 27; i++) {
+               try {
+                 const hr = await fetch("/history/" + encodeURIComponent(String(promptId)), { cache: "no-store" });
+                 if (hr.ok) {
+                   const hj = await hr.json();
+                   const msgs = hj?.[String(promptId)]?.status?.messages;
+                   if (Array.isArray(msgs) && msgs.some((m) => Array.isArray(m) && m[0] === "execution_interrupted")) {
+                     interrupted = true;
+                     break;
+                   }
+                 }
+               } catch (_) { /* ignore */ }
+               await new Promise((r) => setTimeout(r, 300));
+             }
+             if (!interrupted) {
+               setStatus(t("已发送停止请求，引擎仍在收尾（模型加载/首步不可中断），请稍候…",
+                           "Stop requested; the engine is still finishing an uninterruptible model load / first step…"), "err");
+             }
+           } else {
+             unknown = true;
+           }
         } else {
           unknown = true;
         }
@@ -2111,9 +2574,11 @@ export function installGenerationModes({ shell, getDirectorUI }) {
       }
       if (precise) {
         setStatus(t("已停止本次生成（已从队列移除，其它任务不受影响）", "Stopped this generation (removed from the queue; other tasks unaffected)"), "err");
-      } else if (wasRunning) {
-        setStatus(t("已停止本次生成（该任务正在执行，已被中断）", "Stopped this generation (the task was running and got interrupted)"), "err");
-      } else {
+      } else if (wasRunning && interrupted) {
+         setStatus(t("已停止本次生成（该任务正在执行，已被中断）", "Stopped this generation (the task was running and got interrupted)"), "err");
+       } else if (wasRunning) {
+         // 上面已给出「仍在收尾」提示，不再覆盖为已停止
+       } else {
         setStatus(t("已停止本次生成（任务可能已经结束）", "Stopped this generation (the task may have already finished)"), "err");
       }
     } catch (err) {
@@ -2140,23 +2605,64 @@ export function installGenerationModes({ shell, getDirectorUI }) {
     }
   }
 
+  // v0.44.23 · 出图前给 Basalt 让位显存（best-effort）。
+  // 8GB 卡上 Basalt-Ada 驻留约 6.8GB，与 ComfyUI Qwen↔MOSS 切换峰值叠加即
+  // dxgmms2.sys 蓝屏（四份 minidump 全指向显存管理器）。卸载后下一次 LLM
+  // 请求会自动懒加载回来，无需手动恢复。批次内 30 秒至多触发一次。
+  // 浏览器直连 :18510 会被 Basalt 的 Origin 白名单拒（403），故走插件后端
+  // 同源中转 /xiaoneng/image_yield_basalt（见 xiaoneng_image_nodes.py）。
+  // 等待语义：await 到后端返回"已卸载"确认为止（上限 8s），再额外等 1.5s
+  // 让驱动层显存释放落定，然后才提交 prompt——确保完全让出后才开始出图。
+  let basaltYieldAt = 0;
+  async function yieldBasaltForImage() {
+    const now = Date.now();
+    if (now - basaltYieldAt < 30000) return;
+    basaltYieldAt = now;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 8000);
+    try {
+      const resp = await fetch("/xiaoneng/image_yield_basalt", { method: "POST", signal: ctrl.signal });
+      const data = await resp.json().catch(() => null);
+      if (data && data.status === "ok") {
+        setStatus(t("已为出图让位 Basalt 显存，1.5 秒稳定期后开始生成。", "Yielded Basalt VRAM for image generation; starting in 1.5s."), "ok");
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+      }
+      return data;
+    } catch (_) {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   /** 提交单节点 prompt 到 ComfyUI，并等待 /history 出现输出。 */
-  async function runGeneration() {
+  // opts.type/opts.mode：一键生成传入批次锁定的工具与模块（v0.44.17），
+  // 用户中途切换模块时批次仍按原工具提交，不再静默跳过。
+  async function runGeneration(opts = {}) {
     if (running) return;
-    const type = currentToolType();
+    const type = opts.type || currentToolType();
     if (!type) return;
-    // 切模式/切工具后表单是异步渲染的，确保控件就位后再采集参数
-    if (!formEl.querySelector("[data-gen-field]")) await loadAndRenderForm();
+    const mode = opts.mode || activeMode;
+    // 切模式/切工具后表单是异步渲染的，确保目标工具的控件就位后再采集参数
+    if (renderedFormType !== type) await loadAndRenderForm(type);
     if (!formEl.querySelector("[data-gen-field]")) {
       setStatus(t("参数表单尚未就绪，请稍后再试。", "Parameter form is not ready yet."), "err");
       return;
+    }
+    await yieldBasaltForImage(); // v0.44.23：提交前给 Basalt 让位显存并等待确认
+    // v0.44.22：control_after_generate 只在 ComfyUI 原生前端生效；导演台直接
+    // POST /prompt，固定种子会让连续生成产出逐字节相同的重复图（实测
+    // Qwen_image_2.1_00028==00029）。提交前为 schema 标记 randomize 的字段
+    // （seed/seed2 等）滚动新值，collectParams 随即将新值写回参数缓存与表单。
+    for (const el of formEl.querySelectorAll("[data-gen-field][data-gen-randomize]")) {
+      if (el.type === "number") el.value = String(Math.floor(Math.random() * 4294967295));
     }
     const inputs = collectParams();
     const modelInputs = await getImageModelInputs(type);
     Object.assign(inputs, modelInputs);
     // 打开项目后，各模块产物写入项目目录下对应子目录（images/ audio/ video/）
     if (projectActive()) {
-      const sub = PROJECT_SUBDIRS[activeMode];
+      const sub = PROJECT_SUBDIRS[mode];
       if (sub) {
         const addSubdir = (value) => {
           const normalized = String(value || "").replace(/\\/g, "/").replace(/^\/+/, "");
@@ -2166,7 +2672,7 @@ export function installGenerationModes({ shell, getDirectorUI }) {
         if (typeof inputs.save_prefix === "string" && inputs.save_prefix.trim()) {
           inputs.save_prefix = addSubdir(inputs.save_prefix.trim());
         }
-        if (activeMode === "enhance") {
+        if (mode === "enhance") {
           for (const key of ["segment_prefix", "merged_prefix"]) {
             if (typeof inputs[key] === "string" && inputs[key].trim()) inputs[key] = addSubdir(inputs[key].trim());
           }
@@ -2174,7 +2680,7 @@ export function installGenerationModes({ shell, getDirectorUI }) {
       }
     }
     const prompt = {
-      [NODE_ID]: { class_type: type, inputs, _meta: { title: currentToolLabel() } },
+      [NODE_ID]: { class_type: type, inputs, _meta: { title: toolLabelFor(type) } },
     };
     running = true;
     runError = null;
@@ -2184,9 +2690,9 @@ export function installGenerationModes({ shell, getDirectorUI }) {
     const ownsBatch = !(XND_GLOBAL.batch && XND_GLOBAL.batch.active);
     if (ownsBatch) setBatch(true, 0, 1);
     paintRunState(); // 运行/停止由顶栏统一管理，这里只同步锁定提示
-    const modeMeta = MODES.find((m) => m.id === activeMode);
-    setGlobalBusy(true, activeMode, modeMeta ? t(modeMeta.zh, modeMeta.en) : currentToolLabel());
-    setStatus(t("正在提交生成任务：", "Submitting: ") + currentToolLabel());
+    const modeMeta = MODES.find((m) => m.id === mode);
+    setGlobalBusy(true, mode, modeMeta ? t(modeMeta.zh, modeMeta.en) : toolLabelFor(type));
+    setStatus(t("正在提交生成任务：", "Submitting: ") + toolLabelFor(type));
     let submittedAt = Date.now();
     try {
       const resp = await api.fetchApi("/prompt", {
@@ -2252,6 +2758,7 @@ export function installGenerationModes({ shell, getDirectorUI }) {
             }
             const outputs = extractOutputs(item?.outputs, type);
             if (outputs.length) {
+              if (mode === "enhance") markEnhanceOutputs(outputs);
               const added = pushResults(outputs);
               // 轮询兜底：镜像完成态到日志面板（WS 事件缺失时也不留空白）。
               imgFinishStage();
@@ -2342,6 +2849,13 @@ export function installGenerationModes({ shell, getDirectorUI }) {
     for (const r of items) { if (allSel) selectedResults.delete(fileKey(r)); else selectedResults.add(fileKey(r)); }
     renderGallery();
   });
+  // v0.44.14：素材视频栏「全选/取消全选」（配合勾选框批量删除）。
+  panel.querySelector('[data-action="src-select-all"]').addEventListener("click", () => {
+    if (!sourceVideos.length) { setStatus(t("素材视频栏为空。", "No source videos."), "err"); return; }
+    const allSel = sourceVideos.every((v) => selectedSource.has(fileKey(v)));
+    for (const v of sourceVideos) { if (allSel) selectedSource.delete(fileKey(v)); else selectedSource.add(fileKey(v)); }
+    renderSourceGallery();
+  });
   videoZoom?.addEventListener("click", (e) => {
     if (e.target === videoZoom || e.target.closest('[data-action="video-zoom-close"]')) {
       videoZoom.hidden = true;
@@ -2369,9 +2883,13 @@ export function installGenerationModes({ shell, getDirectorUI }) {
   function reloadFromStorage() {
     allParams = readJSON(STATE_KEYS.params, {}) || {};
     importedMap = readJSON(STATE_KEYS.imported, {}) || {};
+    importedIdMap = readJSON(STATE_KEYS.importedIds, {}) || {};
     sourceVideos = readJSON(STATE_KEYS.sourceVideos, []) || [];
     presetsByType = readJSON(STATE_KEYS.presets, {}) || {};
     activeTool = Object.assign(Object.create(null), readJSON(STATE_KEYS.tools, {}) || {});
+    hiddenResultKeys = new Set(readJSON(STATE_KEYS.hiddenResults, []) || []);
+    finalVideoKeys = new Set(readJSON(STATE_KEYS.finalVideos, []) || []);
+    enhanceOutputKeys = new Set(readJSON(STATE_KEYS.enhanceOutputs, []) || []);
     results.length = 0;
     if (activeMode === "storyboard" || activeMode === "edit") return;
     renderSubTabs();
@@ -2384,15 +2902,21 @@ export function installGenerationModes({ shell, getDirectorUI }) {
   /** 清空所有生成模块的页面资源（新建/打开项目前调用）。 */
   function resetAllState() {
     for (const key of [STATE_KEYS.params, STATE_KEYS.tools, STATE_KEYS.imported,
-      STATE_KEYS.sourceVideos, STATE_KEYS.presets, IMG_LOG_KEY]) {
+      STATE_KEYS.importedIds, STATE_KEYS.sourceVideos, STATE_KEYS.presets,
+      STATE_KEYS.hiddenResults, STATE_KEYS.finalVideos, STATE_KEYS.enhanceOutputs, IMG_LOG_KEY]) {
       try { localStorage.removeItem(key); } catch (_) {}
     }
     allParams = {};
     importedMap = {};
+    importedIdMap = {};
     sourceVideos = [];
     presetsByType = {};
     activeTool = Object.create(null);
     results.length = 0;
+    hiddenResultKeys.clear();
+    finalVideoKeys.clear();
+    enhanceOutputKeys.clear();
+    batchResults.length = 0;
     try {
       imgLog.lines.length = 0;
       imgLog.stageTotals = Object.create(null);
@@ -2411,10 +2935,14 @@ export function installGenerationModes({ shell, getDirectorUI }) {
     if (!MODES.some((m) => m.id === mode)) mode = "storyboard";
     activeMode = mode;
     shell.dataset.mode = mode;
-    renderStageRows();
-    imgResetStages();
-    statusEl.textContent = "";
-    statusEl.className = "xnd-gen-status";
+    // v0.44.17：有任务在跑（本模块或一键生成批次）时不清空阶段进度与状态文字，
+    // 避免「切换模块后看起来像停了」的观感；跨模块锁定提示由 paintRunState 负责。
+    if (!running && !batchRunning) {
+      renderStageRows();
+      imgResetStages();
+      statusEl.textContent = "";
+      statusEl.className = "xnd-gen-status";
+    }
     try { localStorage.setItem(STATE_KEYS.mode, mode); } catch (_) {}
     for (const btn of tabsEl.querySelectorAll("[data-mode]")) {
       btn.classList.toggle("active", btn.dataset.mode === mode);

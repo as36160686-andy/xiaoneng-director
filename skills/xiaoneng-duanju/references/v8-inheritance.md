@@ -1,8 +1,8 @@
 # V8 继承内容索引（历史归档）
 
-> ⚠️ **现行底座已升级为 V9**：本 skill 的规则底座现继承 `manju-laoli-skill` V9.0.0（<https://github.com/lixiaoxiao9888-create/manju-laoli-skill>），现行权威索引见 `references/v9-inheritance.md`。本文件仅留作沿革查阅，其「五步」等旧口径已被八产物管线与 V9 适配口径取代。
+> ⚠️ **现行底座已升级为 V9**：本 skill 的规则底座现继承 `manju-laoli-skill` V9.0.0（<https://github.com/lixiaoxiao9888-create/manju-laoli-skill>），现行权威索引见 `references/v9-inheritance.md`。本文件仅留作沿革查阅，其「五步」等旧口径已被七产物管线与 V9 适配口径取代。
 
-本文件记录旧版底座 `v8-manju-laoli`（V8.2.0-SLIM）的继承路径；**产出管线**为「资产图直接参考生视频」八产物（00 故事梗概 → 剧本 → 分镜脚本 → 三套资产图提示词 → 音色参考提示词 → H3 V8 Ref2VA 视频提示词 → 单文件 HTML 工作台），无分镜图环节。文件不重复搬运，需要时按下列路径读取 V8 原文。
+本文件记录旧版底座 `v8-manju-laoli`（V8.2.0-SLIM）的继承路径；**产出管线**为「资产图直接参考生视频」七产物（00 故事梗概 → 剧本 → 分镜脚本 → 资产图提示词提示词 → 音色参考提示词 → H3 V8 Ref2VA 视频提示词 → 单文件 HTML 工作台），无分镜图环节。文件不重复搬运，需要时按下列路径读取 V8 原文。
 
 ## 一、从 V8 继承什么
 

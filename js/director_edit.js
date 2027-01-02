@@ -108,6 +108,12 @@ function installStyle() {
     .xnd-edit-item .del:hover { color:#ff7c8a; }
     #xnd-shell[data-theme="light"] .xnd-edit-item .del:hover { color:#c22f45; }
     .xnd-edit-empty { margin:auto; text-align:center; font-size:11px; color:var(--xm); padding:14px; line-height:1.8; }
+    /* v0.44.14：素材库顶部工具条（全选 + 删除选中）与行内勾选框 */
+    .xnd-edit-libbar { flex:none; display:flex; align-items:center; gap:7px; padding:2px 2px 7px;
+      border-bottom:1px solid var(--xl); margin-bottom:2px; }
+    .xnd-edit-libbar input[type="checkbox"], .xnd-edit-item input[type="checkbox"] { flex:none;
+      accent-color:var(--xnd-cyan); cursor:pointer; }
+    .xnd-edit-delsel { flex:1 1 auto; font-size:11px; padding:3px 8px; }
     .xnd-edit-main { flex:1 1 0; min-width:0; min-height:0; display:flex; flex-direction:column; gap:10px; }
     .xnd-edit-stage { flex:1 1 0; min-height:0; position:relative; border:1px solid var(--xl); border-radius:10px;
       background:var(--xb3); box-shadow:var(--xshadow); display:flex; align-items:center; justify-content:center; overflow:hidden; }
@@ -243,6 +249,10 @@ export function installEditPanel({ shell } = {}) {
   const srtEl = panel.querySelector('[data-role="edit-srt"]');
 
   let items = [];
+  // v0.44.14：素材库多选集合（rel 路径），配合「全选 / 删除选中」。
+  const selRels = new Set();
+  // 已物理删除的 rel：撤销/重做不得恢复指向已删文件的引用。
+  const deletedRels = new Set();
   const tl = { video: [], audio: [], subs: [], trans: [] };
   window.__xndEditDbg = () => ({ mode: tl.mode || "pack", at: tl.video.map((c) => Number(c.at) || 0) });
   let selected = null; // {track:"video"|"audio"|"sub", index}
@@ -266,7 +276,10 @@ export function installEditPanel({ shell } = {}) {
   }
   function applySnapshot(str) {
     const p = JSON.parse(str);
-    tl.video = p.v || []; tl.audio = p.a || []; tl.subs = p.s || []; tl.trans = p.t || [];
+    // 物理删除后的文件无法由撤销恢复，撤销/重做不得把已删 rel 重新挂回时间线。
+    tl.video = (p.v || []).filter((c) => !deletedRels.has(c.rel));
+    tl.audio = (p.a || []).filter((c) => !deletedRels.has(c.rel));
+    tl.subs = p.s || []; tl.trans = p.t || [];
     selected = null;
     selInfo.textContent = "未选中片段";
     volWrap.hidden = true;
@@ -444,10 +457,49 @@ export function installEditPanel({ shell } = {}) {
       libEl.appendChild(empty);
       return;
     }
+    for (const r of [...selRels]) if (!items.some((it) => it.rel === r)) selRels.delete(r);
+    let chkAll = null;
+    let delSel = null;
+    const syncRows = () => {
+      let all = items.length > 0;
+      for (const row of libEl.querySelectorAll(".xnd-edit-item")) {
+        const c = row.querySelector('input[type="checkbox"]');
+        const on = selRels.has(row.dataset.rel || "");
+        if (c) c.checked = on;
+        if (!on) all = false;
+      }
+      if (chkAll) chkAll.checked = all;
+      if (delSel) { delSel.textContent = `删除选中（${selRels.size}）`; delSel.disabled = !selRels.size; }
+    };
+    // 工具条：全选勾选框 + 删除选中按钮
+    const bar = document.createElement("div");
+    bar.className = "xnd-edit-libbar";
+    chkAll = document.createElement("input");
+    chkAll.type = "checkbox";
+    chkAll.title = "全选 / 取消全选";
+    chkAll.addEventListener("change", () => {
+      if (chkAll.checked) for (const it of items) selRels.add(it.rel); else selRels.clear();
+      syncRows();
+    });
+    delSel = document.createElement("button");
+    delSel.type = "button";
+    delSel.className = "xnd-btn xnd-edit-delsel";
+    delSel.addEventListener("click", () => deleteSelected());
+    bar.append(chkAll, delSel);
+    libEl.appendChild(bar);
     for (const item of items) {
       const row = document.createElement("div");
       row.className = "xnd-edit-item";
       row.title = item.rel;
+      row.dataset.rel = item.rel;
+      const chk = document.createElement("input");
+      chk.type = "checkbox";
+      chk.title = "勾选以批量删除";
+      chk.checked = selRels.has(item.rel);
+      chk.addEventListener("change", () => {
+        if (chk.checked) selRels.add(item.rel); else selRels.delete(item.rel);
+        syncRows();
+      });
       const nm = document.createElement("span");
       nm.className = "nm";
       nm.textContent = item.name;
@@ -464,25 +516,73 @@ export function installEditPanel({ shell } = {}) {
       const del = document.createElement("button");
       del.className = "del"; del.type = "button"; del.title = "从磁盘删除"; del.textContent = "✕";
       del.addEventListener("click", async () => {
+        if (!window.confirm("将从硬盘永久删除此文件？此操作不可撤销。\n" + item.name
+          + "\nPermanently delete this file from disk? This cannot be undone.")) return;
         try {
-          const resp = await fetch("/xiaoneng-director/edit/delete", {
-            method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ rel: item.rel }),
-          });
-          const payload = await resp.json();
-          if (!resp.ok || !payload?.ok) throw new Error(payload?.error || `HTTP ${resp.status}`);
+          const res = await deleteRel(item.rel);
+          if (!res.ok) throw new Error(res.error || "unknown");
           pushUndo();
+          deletedRels.add(item.rel);
           tl.video = tl.video.filter((c) => c.rel !== item.rel);
           tl.audio = tl.audio.filter((c) => c.rel !== item.rel);
           rechainSnap("video");
           rechainSnap("audio");
-          setStatus("已删除：" + item.name, "ok");
+          setStatus(res.alreadyGone ? "文件已不存在于硬盘：" + item.name : "已从硬盘永久删除：" + item.name, "ok");
           saveTimeline(); refresh();
         } catch (err) { setStatus("删除失败：" + (err?.message || err), "err"); }
       });
       row.append(nm, ...(addV ? [addV] : []), addA, del);
       libEl.appendChild(row);
     }
+    syncRows();
+  }
+
+  // 物理删除单个 rel（含 WinError 32 退避重试）；404 表示文件已不在硬盘。
+  async function deleteRel(rel) {
+    let lastError = "";
+    for (let attempt = 0; attempt < 4; attempt++) {
+      if (attempt) await new Promise((resolve) => setTimeout(resolve, 300));
+      try {
+        const resp = await fetch("/xiaoneng-director/edit/delete", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rel }),
+        });
+        const payload = await resp.json().catch(() => ({}));
+        if (resp.ok && payload?.ok !== false) return { ok: true };
+        if (resp.status === 404) return { ok: true, alreadyGone: true };
+        lastError = payload?.error || `HTTP ${resp.status}`;
+      } catch (err) { lastError = err?.message || String(err); }
+    }
+    return { ok: false, error: lastError };
+  }
+
+  // 批量删除素材库选中项：只清理真正物理删除成功的文件，失败的保留勾选与报错。
+  async function deleteSelected() {
+    const rels = [...selRels];
+    if (!rels.length) return;
+    if (!window.confirm(`将从硬盘永久删除 ${rels.length} 个文件？此操作不可撤销。\n`
+      + `Permanently delete ${rels.length} file(s) from disk? This cannot be undone.`)) return;
+    const succeeded = new Set();
+    const failed = [];
+    let lastError = "";
+    for (const rel of rels) {
+      const res = await deleteRel(rel);
+      if (res.ok) { succeeded.add(rel); deletedRels.add(rel); }
+      else { failed.push(rel); lastError = res.error || lastError; }
+    }
+    if (succeeded.size) {
+      pushUndo();
+      tl.video = tl.video.filter((c) => !succeeded.has(c.rel));
+      tl.audio = tl.audio.filter((c) => !succeeded.has(c.rel));
+      rechainSnap("video");
+      rechainSnap("audio");
+      saveTimeline();
+      for (const rel of succeeded) selRels.delete(rel);
+    }
+    setStatus(failed.length
+      ? `删除失败（文件仍留在硬盘）：${failed.length}` + (lastError ? ` · ${lastError}` : "")
+      : `已从硬盘永久删除：${succeeded.size}`, failed.length ? "err" : "ok");
+    refresh();
   }
 
   function addClip(track, item) {

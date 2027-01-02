@@ -3,11 +3,11 @@
   "python_exe": "",
   "server_args": [
     "--enable-manager",
-    "--lowvram",
     "--reserve-vram", "0.2",
     "--vram-headroom", "0.1"
   ],
   "port": 8188,
   "browser": "auto",
+  "browser_profile_dir": "",
   "startup_timeout": 900
 }

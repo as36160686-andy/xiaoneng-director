@@ -36,3 +36,9 @@ _bak_*/
 *.bak
 *.bak-*
 _jobs_*.json
+
+# Launcher build products (not part of the released source)
+launcher/build/
+launcher/dist/
+launcher/XiaonengDirector/
+vendor_nodes/

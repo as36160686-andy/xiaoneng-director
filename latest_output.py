@@ -61,22 +61,46 @@ def _iter_video_files(root: Path, max_entries: int = MAX_ENTRIES, max_depth: int
                 continue
 
 
-def find_latest_video(root: Path | None = None) -> dict[str, Any] | None:
-    """返回输出目录里修改时间最新的视频文件信息。"""
+def _file_key(rel: str, name: str) -> str:
+    """与前端 fileKey 对齐：output|<subfolder>|filename（子目录统一正斜杠）。"""
+    rel = (rel or "").replace("\\", "/").strip("/")
+    return f"output|{rel}|{name}"
+
+
+def find_latest_video(
+    root: Path | None = None,
+    exclude: set[str] | list[str] | None = None,
+    prefer: set[str] | list[str] | None = None,
+) -> dict[str, Any] | None:
+    """返回输出目录里修改时间最新的视频文件信息。
+
+    ``exclude`` 为不参与候选的 fileKey（如插帧放大产物），``prefer`` 为优先
+    选取的 fileKey（如已登记的导演台成片），二者配合避免重启后扫盘把插帧
+    放大产物当作成片回灌到素材视频栏。
+    """
     base = root or _output_root()
     if not base.exists():
         return None
+    excluded = set(exclude or ())
+    preferred_keys = set(prefer or ())
     newest: tuple[float, Path, str] | None = None
+    preferred: tuple[float, Path, str] | None = None
     for path, rel in _iter_video_files(base):
         try:
             mtime = path.stat().st_mtime
         except OSError:
             continue
+        key = _file_key(rel, path.name)
+        if key in excluded:
+            continue
         if newest is None or mtime > newest[0]:
             newest = (mtime, path, rel)
-    if newest is None:
+        if key in preferred_keys and (preferred is None or mtime > preferred[0]):
+            preferred = (mtime, path, rel)
+    chosen = preferred or newest
+    if chosen is None:
         return None
-    mtime, path, rel = newest
+    mtime, path, rel = chosen
     try:
         size = path.stat().st_size
     except OSError:
@@ -94,7 +118,9 @@ def find_latest_video(root: Path | None = None) -> dict[str, Any] | None:
 @PromptServer.instance.routes.get("/minimax_h3_timeline/latest_video")
 async def latest_video_route(request: web.Request) -> web.Response:
     try:
-        info = find_latest_video()
+        exclude = [s for s in request.query.get("exclude", "").split(",") if s]
+        prefer = [s for s in request.query.get("prefer", "").split(",") if s]
+        info = find_latest_video(exclude=exclude, prefer=prefer)
     except Exception as exc:  # pragma: no cover - 兜底，不让接口把前端带崩
         return web.json_response({"error": str(exc)}, status=500)
     if not info:

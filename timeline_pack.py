@@ -326,29 +326,52 @@ def _map_director_pack(extracted: Path, pack_id: str) -> dict:
     global_block = source.get("global") if isinstance(source.get("global"), dict) else {}
     state["globalPrompt"] = str(global_block.get("prompt") or "")
 
-    def add_image(rel: str, name: str = "") -> str | None:
+    def ref_global_index(ref: dict) -> int | None:
+        """Pack refs carry a 0-based slot index; prompts address the 1-based global number."""
+        value = ref.get("index")
+        if isinstance(value, bool):
+            return None
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            return None
+        return number + 1 if number >= 0 else None
+
+    def _ref_list(value) -> list:
+        """v0.44.28 导入修复：部分导演包把 refAudios/refs 写成单对象 {"index": 1} 而非数组
+        （异乡除夕包实证）——for 迭代 dict 得到字符串键、isinstance dict 判 False，
+        音频/图片引用被整段静默丢弃，段素材槽全空。此处统一归一化 dict → [dict]。"""
+        if isinstance(value, dict):
+            return [value]
+        return value if isinstance(value, list) else []
+
+    def add_image(rel: str, name: str = "", global_index: int | None = None) -> str | None:
         new_rel = _copy_media_to_input(extracted, rel, pack_id)
         if not new_rel:
             return None
         item = {"id": uuid.uuid4().hex, "file": new_rel, "name": name or Path(new_rel).name, "width": 0, "height": 0}
+        if global_index is not None:
+            item["globalIndex"] = global_index
         state["images"].append(item)
         return str(item["id"])
 
-    def add_audio(rel: str, name: str = "") -> str | None:
+    def add_audio(rel: str, name: str = "", global_index: int | None = None) -> str | None:
         new_rel = _copy_media_to_input(extracted, rel, pack_id)
         if not new_rel:
             return None
         item = {"id": uuid.uuid4().hex, "file": new_rel, "name": name or Path(new_rel).name,
                 "duration": 0, "trimStart": 0, "audioMode": "reference"}
+        if global_index is not None:
+            item["globalIndex"] = global_index
         state["audios"].append(item)
         return str(item["id"])
 
-    for ref in global_block.get("refs") or []:
+    for ref in _ref_list(global_block.get("refs")):
         if isinstance(ref, dict):
-            add_image(_media_name(ref, ("imageFile", "image_file")), str(ref.get("fileName") or ref.get("name") or ""))
-    for ref in global_block.get("refAudios") or global_block.get("ref_audios") or []:
+            add_image(_media_name(ref, ("imageFile", "image_file")), str(ref.get("fileName") or ref.get("name") or ""), ref_global_index(ref))
+    for ref in _ref_list(global_block.get("refAudios") or global_block.get("ref_audios")):
         if isinstance(ref, dict):
-            add_audio(_media_name(ref, ("audioFile", "audio_file")), str(ref.get("fileName") or ref.get("name") or ""))
+            add_audio(_media_name(ref, ("audioFile", "audio_file")), str(ref.get("fileName") or ref.get("name") or ""), ref_global_index(ref))
 
     source_segments = source.get("segments") or []
     if not isinstance(source_segments, list):
@@ -412,14 +435,14 @@ def _map_director_pack(extracted: Path, pack_id: str) -> dict:
             applied_overlap = overlap
         image_ids: list[str] = []
         audio_ids: list[str] = []
-        for ref in seg.get("refs") or []:
+        for ref in _ref_list(seg.get("refs")):
             if isinstance(ref, dict):
-                new_id = add_image(_media_name(ref, ("imageFile", "image_file")), str(ref.get("fileName") or ref.get("name") or ""))
+                new_id = add_image(_media_name(ref, ("imageFile", "image_file")), str(ref.get("fileName") or ref.get("name") or ""), ref_global_index(ref))
                 if new_id:
                     image_ids.append(new_id)
-        for ref in seg.get("refAudios") or seg.get("ref_audios") or []:
+        for ref in _ref_list(seg.get("refAudios") or seg.get("ref_audios")):
             if isinstance(ref, dict):
-                new_id = add_audio(_media_name(ref, ("audioFile", "audio_file")), str(ref.get("fileName") or ref.get("name") or ""))
+                new_id = add_audio(_media_name(ref, ("audioFile", "audio_file")), str(ref.get("fileName") or ref.get("name") or ""), ref_global_index(ref))
                 if new_id:
                     audio_ids.append(new_id)
         gen = seg.get("genImage") if isinstance(seg.get("genImage"), dict) else {}

@@ -354,6 +354,40 @@ def _vae_decode(vae, latent: dict):
     return images
 
 
+def _interrupt_guard_model(model):
+    """Wrap model_function_wrapper so /interrupt is checked before every denoiser call.
+
+    Port of the v0.9.1 SelfLift interrupt fix to the image path. At high
+    resolutions on an 8 GB card (AIMDO / DynamicVRAM), the first ``model()``
+    call stalls inside weight streaming before ComfyUI's per-step callback ever
+    runs, making "stop" appear dead even though the interrupt flag was set.
+    ComfyUI invokes ``model_options["model_function_wrapper"]`` from inside
+    ``comfy.samplers.sample`` on every step including step 1, so checking the
+    flag there gives the earliest interruptible point; the existing wrapper
+    (Spectrum MOSS / TeaCache) is chained, not replaced.
+    """
+    import comfy.model_management
+
+    comfy.model_management.throw_exception_if_processing_interrupted()
+    if not hasattr(model, "clone") or not hasattr(model, "model_options"):
+        return model
+    options = model.model_options or {}
+    previous = options.get("model_function_wrapper")
+
+    def interrupting_wrapper(apply_model, args):
+        comfy.model_management.throw_exception_if_processing_interrupted()
+        if previous is not None:
+            return previous(apply_model, args)
+        return apply_model(args["input"], args["timestep"], **args["c"])
+
+    try:
+        cloned = model.clone()
+        cloned.model_options["model_function_wrapper"] = interrupting_wrapper
+        return cloned
+    except Exception:
+        return model
+
+
 def _common_ksampler(model, seed, steps, cfg, sampler_name, scheduler, positive, negative, latent,
                      denoise=1.0, disable_noise=False, start_step=None, last_step=None,
                      force_full_denoise=False):
@@ -362,6 +396,7 @@ def _common_ksampler(model, seed, steps, cfg, sampler_name, scheduler, positive,
     import comfy.utils
     import latent_preview
 
+    model = _interrupt_guard_model(model)
     latent_image = latent["samples"]
     latent_image = comfy.sample.fix_empty_latent_channels(
         model, latent_image, latent.get("downscale_ratio_spacial", None), latent.get("downscale_ratio_temporal", None)
@@ -512,6 +547,7 @@ def _sample_with_sigmas(model, sigmas, noise, positive, negative, cfg, latent,
     import comfy.samplers
     import comfy.model_management
 
+    model = _interrupt_guard_model(model)
     if latent is not None:
         latent = latent.copy()
         latent["samples"] = comfy.sample.fix_empty_latent_channels(
@@ -563,12 +599,17 @@ def _apply_moss_spectrum(model, warmup_steps=7, detail_guard_steps=1,
 
     node_cls = None
     try:
-        import importlib
-        node_cls = importlib.import_module(
-            "custom_nodes.comfyui_spectrum_moss.nodes"
-        ).SpectrumMOSSImageAdaptive
+        from .vendor_nodes.spectrum_moss import SpectrumMOSSImageAdaptive as node_cls
     except Exception:
         pass
+    if node_cls is None:
+        try:
+            import importlib
+            node_cls = importlib.import_module(
+                "custom_nodes.comfyui_spectrum_moss.nodes"
+            ).SpectrumMOSSImageAdaptive
+        except Exception:
+            pass
     if node_cls is None:
         for base in folder_paths.get_folder_paths("custom_nodes"):
             for folder in ("comfyui-spectrum-moss", "comfyui_spectrum_moss"):
@@ -593,7 +634,7 @@ def _apply_moss_spectrum(model, warmup_steps=7, detail_guard_steps=1,
             if node_cls is not None:
                 break
     if node_cls is None:
-        raise RuntimeError("未找到 SpectrumMOSSImageAdaptive（需安装 comfyui-spectrum-moss）")
+        raise RuntimeError("未找到 SpectrumMOSSImageAdaptive（内嵌 vendor_nodes 亦不可用）")
     return node_cls().patch(
         model, warmup_steps, detail_guard_steps, tail_actual_steps,
         post_guard_horizon_cap, window_size, flex_window, cache_device,
@@ -856,6 +897,19 @@ class xiaoneng_Qwen2_1(_XiaonengImageBase, io.ComfyNode):
         pipeline = cls()
         width, height = _resolve_size(aspect_ratio, megapixels, multiple)
 
+        # Qwen2.1 Turbo 权重约 8GB：Basalt 等模型驻留显存时，DynamicVRAM 流式
+        # 换入会产生灰白噪点图。提前把显存状况写入阶段日志，方便定位（不阻断生成）。
+        try:
+            import comfy.model_management as _mm
+            _free_gb = _mm.get_free_memory() / (1024 ** 3)
+            if _free_gb < 5.0:
+                _emit_image_progress(
+                    "vram_warning", "显存不足警告", phase="info",
+                    msg=f"当前可用显存 {_free_gb:.1f} GB（建议 ≥5 GB）；请先卸载 Basalt 等驻留模型，否则可能出噪点图",
+                )
+        except Exception:
+            pass
+
         _emit_image_progress("model_load", "模型加载", msg="一采 UNET / CLIP / VAE")
         model = _load_unet(unet_name, unet_weight_dtype)
         model = _apply_qwen_cache(model, cache_device, cache_dtype)
@@ -914,6 +968,57 @@ class xiaoneng_Qwen2_1(_XiaonengImageBase, io.ComfyNode):
         )
         _emit_image_progress("done", "生成完成", phase="done")
         return io.NodeOutput(final, ui=ui)
+
+
+# ---------------------------------------------------------------------------
+# v0.44.23 · Yield VRAM to Basalt before image generation
+# ---------------------------------------------------------------------------
+# On an 8 GB card Basalt-Ada keeps ~6.8 GB resident while loaded; a Qwen->MOSS
+# switch inside ComfyUI then peaks past what is left and dxgmms2.sys crashes
+# (four minidumps, all blaming the graphics memory manager). The director
+# console calls this route right before submitting an image batch; Basalt
+# lazy-loads again on the next LLM request, so nothing needs restoring by hand.
+# A browser fetch cannot call :18510 directly (the Basalt command line carries
+# no --cors-origin/--allowed-host, so foreign pages get 403), hence this
+# same-origin relay. Any failure (Basalt not running, busy, timeout) is
+# reported as {"status": "skip"} and never blocks the image run.
+import asyncio as _asyncio
+import urllib.error as _urllib_error
+import urllib.request as _urllib_request
+
+from aiohttp import web as _web
+from server import PromptServer as _PromptServer
+
+
+@_PromptServer.instance.routes.post("/xiaoneng/image_yield_basalt")
+async def _xiaoneng_image_yield_basalt(request):
+    """Best-effort: free Basalt-Ada's VRAM so ComfyUI's model switch fits."""
+    loop = _asyncio.get_running_loop()
+
+    def _post(url: str) -> dict:
+        req = _urllib_request.Request(
+            url, data=b"{}", method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        with _urllib_request.urlopen(req, timeout=4) as resp:
+            return {"status": "ok", "code": resp.status,
+                    "body": resp.read(200).decode("utf-8", "replace")}
+
+    def _call() -> dict:
+        try:
+            return _post("http://127.0.0.1:18510/v1/unload")
+        except _urllib_error.HTTPError as exc:
+            if exc.code == 404:  # older builds expose /unload without /v1
+                try:
+                    return _post("http://127.0.0.1:18510/unload")
+                except Exception as exc2:
+                    return {"status": "skip", "error": str(exc2)[:160]}
+            return {"status": "skip", "error": f"HTTP {exc.code}"}
+        except Exception as exc:
+            return {"status": "skip", "error": str(exc)[:160]}
+
+    result = await loop.run_in_executor(None, _call)
+    return _web.json_response(result)
 
 
 class xiaoneng_Moss(_XiaonengImageBase, io.ComfyNode):
@@ -1443,8 +1548,11 @@ class xiaoneng_ReferenceImageGen(_XiaonengImageBase, io.ComfyNode):
         source_latent = {"samples": vae.encode(resized)}
 
         # ⑥ grounded encode：正向（中文四视图提示词, grounding_px）+ 负向（空, 768）
-        import importlib
-        krea2edit = importlib.import_module("custom_nodes.comfyui-krea2edit")
+        try:
+            from .vendor_nodes import krea2edit
+        except Exception:
+            import importlib
+            krea2edit = importlib.import_module("custom_nodes.comfyui-krea2edit")
         grounded = krea2edit.Krea2EditGroundedEncode()
         positive = grounded.encode(clip, prompt_zh, image=resized,
                                    grounding_px=grounding_px)[0]

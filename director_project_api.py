@@ -32,6 +32,8 @@ from typing import Any
 from aiohttp import web
 from server import PromptServer
 
+from director_physical_delete import UnsafeDeletePath, delete_file, delete_tree
+
 log = logging.getLogger("xiaoneng_director.project_api")
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
@@ -71,6 +73,55 @@ def active_project_file() -> Path:
     return director_home() / "active_project.json"
 
 
+def projects_registry_file() -> Path:
+    """v0.46.0：项目注册表（~/.xiaoneng-director/projects.json）。
+
+    一个项目一个故事：项目管理器据此列出全部项目，支持批量打开/删除；
+    注册表在新建/保存/打开项目时自动维护（_set_active_project 统一挂钩）。
+    """
+    return director_home() / "projects.json"
+
+
+def _load_registry() -> list[dict[str, Any]]:
+    path = projects_registry_file()
+    if not path.is_file():
+        # 迁移：首次使用时用当前活动项目播种注册表
+        info = active_project()
+        if info:
+            return [{"dir": info["dir"], "name": info["name"], "lastOpened": info.get("updatedAt", "")}]
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if isinstance(data, list):
+        return [item for item in data if isinstance(item, dict) and str(item.get("dir") or "").strip()]
+    return []
+
+
+def _save_registry(items: list[dict[str, Any]]) -> None:
+    projects_registry_file().write_text(
+        json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def _registry_upsert(directory: Path, name: str) -> None:
+    key = str(directory)
+    items = _load_registry()
+    for item in items:
+        if str(item.get("dir")) == key:
+            item["name"] = name or directory.name
+            item["lastOpened"] = _now()
+            break
+    else:
+        items.append({"dir": key, "name": name or directory.name, "lastOpened": _now()})
+    _save_registry(items)
+
+
+def _registry_remove(directory: Path) -> None:
+    key = str(directory)
+    _save_registry([item for item in _load_registry() if str(item.get("dir")) != key])
+
+
 def _now() -> str:
     return _dt.datetime.now().isoformat(timespec="seconds")
 
@@ -86,6 +137,59 @@ def _safe_child(base: Path, child: str) -> Path | None:
     except ValueError:
         return None
     return candidate
+
+
+def _allowed_project_roots() -> list[Path]:
+    """可选的项目父根白名单（XIAONENG_DIRECTOR_PROJECT_ROOTS，os.pathsep 分隔）。"""
+    raw = os.environ.get("XIAONENG_DIRECTOR_PROJECT_ROOTS") or ""
+    return [Path(part.strip()).expanduser() for part in raw.split(os.pathsep) if part.strip()]
+
+
+def _safe_project_dir(raw: str) -> Path | None:
+    """把项目目录限定为已注册项目或允许的项目父根下的子目录。
+
+    项目由用户通过原生文件夹选择框挑选，可位于任意盘符，因此注册项目本身
+    是精确白名单；除此之外只接受显式配置的父根，拒绝 ``C:\\Windows`` 等
+    任意目录删除与 ``..``/符号链接越界，也拒绝删除数据根目录本身。
+    """
+    text = str(raw or "").strip()
+    if not text or "\x00" in text:
+        return None
+    try:
+        target = Path(text).expanduser().resolve()
+        home = director_home().resolve()
+    except OSError:
+        return None
+    if target == home:
+        return None
+    registered: set[Path] = set()
+    for item in _load_registry():
+        try:
+            registered.add(Path(str(item.get("dir"))).expanduser().resolve())
+        except OSError:
+            continue
+    act = active_project_dir()
+    if act:
+        try:
+            registered.add(act.expanduser().resolve())
+        except OSError:
+            pass
+    if target in registered:
+        return target
+    for root in _allowed_project_roots():
+        try:
+            rel = target.relative_to(root.expanduser().resolve())
+        except (OSError, ValueError):
+            continue
+        if rel.parts:
+            return target
+    return None
+
+
+def _same_path(left: Path, right: Path) -> bool:
+    """Windows 大小写不敏感的路径比较（两侧 resolve）。"""
+    a, b = left.resolve(), right.resolve()
+    return str(a).lower() == str(b).lower() if os.name == "nt" else str(a) == str(b)
 
 
 # ── 活动项目与输出目录切换 ──────────────────────────────────────────────────
@@ -123,6 +227,7 @@ def apply_active_output_directory() -> str:
 def _set_active_project(directory: Path, name: str) -> dict[str, Any]:
     info = {"dir": str(directory), "name": name or directory.name, "updatedAt": _now()}
     active_project_file().write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding="utf-8")
+    _registry_upsert(directory, info["name"])  # v0.46.0：维护项目注册表
     apply_active_output_directory()
     return info
 
@@ -215,6 +320,24 @@ def _load_storyboard_meta(directory: Path) -> dict[str, Any] | None:
         return None
     meta["id"] = directory.name
     return meta
+
+
+def _project_storyboard_id(local: Path) -> str:
+    """读取项目看板备份 <project>/storyboard/storyboard.json 里记录的真实看板 id。
+
+    _load_storyboard_meta 会把 id 覆盖成目录名（"storyboard"），不能用于匹配
+    共享库里的看板 id；复活逻辑 _restore_storyboard_from_project 读的是原始
+    storyboard.json 的 id 字段，删除时必须按同一字段精确清理副本。
+    """
+    if not local.is_dir():
+        return ""
+    try:
+        meta = json.loads((local / "storyboard.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ""
+    if not isinstance(meta, dict):
+        return ""
+    return str(meta.get("id") or "").strip()
 
 
 def _storyboard_summary(meta: dict[str, Any]) -> dict[str, Any]:
@@ -398,6 +521,56 @@ async def xnd_storyboard_data(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "storyboard": meta})
 
 
+@PromptServer.instance.routes.post("/xiaoneng-director/storyboards/delete")
+async def xnd_storyboard_delete(request: web.Request) -> web.Response:
+    """v0.45.0：下拉「删除」按钮 —— 删除指定故事看板。
+
+    物理删除共享库 <home>/storyboards/<id>/ 与所有注册项目内
+    <project>/storyboard/（若 id 匹配）的副本，避免下次打开项目时
+    _restore_storyboard_from_project 把看板从项目副本恢复回来。
+    任一副本删除失败都如实报错，不假装成功。
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    sb_id = str((body or {}).get("id") or "").strip()
+    if not sb_id:
+        return web.json_response({"ok": False, "error": "缺少看板 id"}, status=400)
+    removed: list[str] = []
+    failed: list[dict[str, str]] = []
+    sb_dir = _safe_child(storyboards_dir(), sb_id)
+    if sb_dir and sb_dir.is_dir():
+        outcome = delete_tree(sb_dir, storyboards_dir())
+        if outcome["ok"]:
+            removed.append("library")
+        else:
+            failed.extend(outcome["failed"])
+    for item in _load_registry():
+        proj = _safe_project_dir(str(item.get("dir") or ""))
+        if not proj:
+            continue
+        local = proj / "storyboard"
+        if _project_storyboard_id(local) == sb_id:
+            outcome = delete_tree(local, proj)
+            if outcome["ok"]:
+                removed.append("project")
+            else:
+                failed.extend(outcome["failed"])
+    if failed:
+        errors = [f"{entry['path']}: {entry['error']}" for entry in failed]
+        return web.json_response({
+            "ok": False,
+            "error": "物理删除看板失败：" + "; ".join(errors),
+            "removed": removed,
+            "failed": failed,
+            "errors": errors,
+        }, status=500)
+    if not removed:
+        return web.json_response({"ok": False, "error": "看板不存在"}, status=404)
+    return web.json_response({"ok": True, "removed": removed})
+
+
 # ── HTTP 路由：项目管理 ─────────────────────────────────────────────────────
 
 @PromptServer.instance.routes.post("/xiaoneng-director/project/pick-dir")
@@ -412,6 +585,50 @@ async def xnd_project_pick_dir(request: web.Request) -> web.Response:
     if result.get("error"):
         return web.json_response({"ok": False, "path": "", "error": result["error"]})
     return web.json_response({"ok": True, "path": result.get("path", "")})
+
+
+# v0.46.3：页内目录浏览器后端。原生文件夹选择框由子进程弹出，当引擎进程
+# 不在用户当前桌面（例如被后台服务链拉起）时，对话框会落在用户看不见的
+# 桌面上，前端表现为「点了没反应」。改为页面内浏览目录树，彻底绕开该问题。
+_BROWSE_SKIP_NAMES = {"$recycle.bin", "system volume information", "lost+found"}
+
+
+@PromptServer.instance.routes.get("/xiaoneng-director/project/browse")
+async def xnd_project_browse(request: web.Request) -> web.Response:
+    raw = str(request.query.get("path") or "").strip()
+    try:
+        if not raw:
+            drives: list[dict[str, str]] = []
+            for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+                root = Path(f"{letter}:\\")
+                if root.is_dir():
+                    drives.append({"name": f"{letter}:\\", "path": f"{letter}:\\"})
+            return web.json_response({"ok": True, "path": "", "parent": "", "dirs": [], "drives": drives})
+        cur = Path(raw).expanduser().resolve()
+        if not cur.is_dir():
+            return web.json_response({"ok": False, "error": f"目录不存在：{cur}"}, status=404)
+        parent = ""
+        try:
+            if cur.parent != cur:
+                parent = str(cur.parent)
+        except Exception:
+            parent = ""
+        dirs: list[dict[str, str]] = []
+        try:
+            for child in sorted(cur.iterdir(), key=lambda p: p.name.lower()):
+                if not child.is_dir():
+                    continue
+                name = child.name
+                if name.startswith(".") or name.lower() in _BROWSE_SKIP_NAMES:
+                    continue
+                dirs.append({"name": name, "path": str(child)})
+        except PermissionError:
+            return web.json_response({"ok": True, "path": str(cur), "parent": parent, "dirs": [], "drives": [],
+                                      "error": "权限不足，无法列出子目录"})
+        return web.json_response({"ok": True, "path": str(cur), "parent": parent, "dirs": dirs, "drives": []})
+    except Exception as exc:
+        log.exception("browse failed")
+        return web.json_response({"ok": False, "error": str(exc)}, status=500)
 
 
 @PromptServer.instance.routes.post("/xiaoneng-director/project/new")
@@ -526,6 +743,232 @@ async def xnd_project_open(request: web.Request) -> web.Response:
         return web.json_response({"ok": False, "error": str(exc)}, status=500)
 
 
+@PromptServer.instance.routes.get("/xiaoneng-director/projects")
+async def xnd_projects_list(_request: web.Request) -> web.Response:
+    """v0.46.0：项目管理器列表 —— 全部注册项目 + 未绑定项目的看板（孤儿）。
+
+    一个项目一个故事：每个项目的故事看板以 <project>/storyboard/ 为准；
+    共享库里没有被任何项目引用的看板列为孤儿，可在项目管理器里
+    导入到项目或删除（批量）。
+    """
+    try:
+        lib_items: list[dict[str, Any]] = []
+        for child in storyboards_dir().iterdir():
+            if not child.is_dir():
+                continue
+            meta = _load_storyboard_meta(child)
+            if meta and (child / "board.html").is_file():
+                lib_items.append(_storyboard_summary(meta))
+        lib_items.sort(key=lambda x: str(x.get("updatedAt") or ""), reverse=True)
+        bound_ids: set[str] = set()
+        bound_titles: set[str] = set()  # v0.46.0：项目内看板副本的 id 可能与共享库不同（如 "storyboard"），按标题兜底匹配
+        projects: list[dict[str, Any]] = []
+        for item in _load_registry():
+            directory = Path(str(item.get("dir")))
+            exists = directory.is_dir()
+            snapshot_path = directory / SNAPSHOT_NAME
+            name = str(item.get("name") or directory.name)
+            if snapshot_path.is_file():
+                try:
+                    snap = json.loads(snapshot_path.read_text(encoding="utf-8"))
+                    if isinstance(snap, dict) and str(snap.get("name") or "").strip():
+                        name = str(snap["name"]).strip()
+                except (OSError, ValueError):
+                    pass
+            sb_dir = directory / "storyboard"
+            storyboard = None
+            if sb_dir.is_dir():
+                sb_meta = _load_storyboard_meta(sb_dir)
+                if sb_meta and (sb_dir / "board.html").is_file():
+                    sb_id = str(sb_meta.get("id") or "")
+                    if sb_id:
+                        bound_ids.add(sb_id)
+                    sb_title = str(sb_meta.get("title") or sb_meta.get("boardTitle") or "").strip()
+                    if sb_title:
+                        bound_titles.add(sb_title)
+                    storyboard = {
+                        "id": sb_id,
+                        "title": str(sb_meta.get("title") or sb_meta.get("boardTitle") or sb_id),
+                    }
+            projects.append({
+                "dir": str(directory),
+                "name": name,
+                "lastOpened": str(item.get("lastOpened") or ""),
+                "exists": exists,
+                "projectFile": snapshot_path.is_file(),
+                "storyboard": storyboard,
+            })
+        projects.sort(key=lambda x: str(x.get("lastOpened") or ""), reverse=True)
+        def _is_orphan(item: dict[str, Any]) -> bool:
+            if str(item.get("id") or "") in bound_ids:
+                return False
+            title = str(item.get("title") or item.get("boardTitle") or "").strip()
+            return bool(title) and title not in bound_titles
+
+        orphans = [item for item in lib_items if _is_orphan(item)]
+        return web.json_response({"ok": True, "projects": projects, "orphans": orphans})
+    except Exception:
+        log.exception("list projects failed")
+        return web.json_response({"ok": False, "error": "list projects failed"}, status=500)
+
+
+@PromptServer.instance.routes.post("/xiaoneng-director/project/delete")
+async def xnd_project_delete(request: web.Request) -> web.Response:
+    """v0.46.0：批量删除项目（目录 + 注册表条目）。
+
+    被删项目绑定的故事看板若不再被任何剩余项目引用，也从共享库移除
+    （一个项目一个故事：删项目即删它的故事）。
+    目录必须命中已注册项目或允许的项目父根，物理删除失败如实报错。
+    """
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    raw_dirs = (body or {}).get("dirs")
+    if not isinstance(raw_dirs, list) or not raw_dirs:
+        return web.json_response({"ok": False, "error": "缺少 dirs 列表"}, status=400)
+    deleted: list[str] = []
+    errors: list[str] = []
+    failed: list[dict[str, str]] = []
+    removed_ids: set[str] = set()
+    active = active_project()
+    for raw in raw_dirs:
+        directory = _safe_project_dir(str(raw or ""))
+        if not directory:
+            errors.append(f"{raw}: 越出允许的项目目录")
+            failed.append({"path": str(raw), "error": "越出允许的项目目录"})
+            continue
+        if not directory.is_dir():
+            errors.append(f"{directory}: 不存在")
+            failed.append({"path": str(directory), "error": "不存在"})
+            continue
+        sb_dir = directory / "storyboard"
+        if sb_dir.is_dir():
+            sb_id = _project_storyboard_id(sb_dir)
+            if sb_id:
+                removed_ids.add(sb_id)
+        outcome = delete_tree(directory, directory.parent)
+        if not outcome["ok"]:
+            for entry in outcome["failed"]:
+                errors.append(f"{directory.name}: {entry['error']}")
+            failed.extend(outcome["failed"])
+            continue
+        _registry_remove(directory)
+        deleted.append(str(directory))
+        if active and _same_path(Path(active["dir"]), directory):
+            active_project_file().unlink(missing_ok=True)
+            apply_active_output_directory()
+            active = None
+    boards_removed: list[str] = []
+    if removed_ids:
+        remaining_bound: set[str] = set()
+        for item in _load_registry():
+            proj = _safe_project_dir(str(item.get("dir") or ""))
+            if not proj:
+                continue
+            sb_id = _project_storyboard_id(proj / "storyboard")
+            if sb_id:
+                remaining_bound.add(sb_id)
+        for sb_id in sorted(removed_ids - remaining_bound):
+            lib = _safe_child(storyboards_dir(), sb_id)
+            if lib and lib.is_dir():
+                outcome = delete_tree(lib, storyboards_dir())
+                if outcome["ok"]:
+                    boards_removed.append(sb_id)
+                else:
+                    for entry in outcome["failed"]:
+                        errors.append(f"看板 {sb_id}: {entry['error']}")
+                    failed.extend(outcome["failed"])
+    if failed:
+        return web.json_response({
+            "ok": False,
+            "error": "物理删除失败：" + "; ".join(errors),
+            "deleted": deleted,
+            "errors": errors,
+            "failed": failed,
+            "boardsRemoved": boards_removed,
+        }, status=500)
+    return web.json_response({"ok": True, "deleted": deleted, "errors": errors, "boardsRemoved": boards_removed})
+
+
+@PromptServer.instance.routes.post("/xiaoneng-director/project/delete-boards")
+async def xnd_project_delete_boards(request: web.Request) -> web.Response:
+    """v0.46.0：批量删除共享库看板（项目管理器里的孤儿看板清理）。"""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    raw_ids = (body or {}).get("ids")
+    if not isinstance(raw_ids, list) or not raw_ids:
+        return web.json_response({"ok": False, "error": "缺少 ids 列表"}, status=400)
+    removed: list[str] = []
+    failed: list[dict[str, str]] = []
+    for raw in raw_ids:
+        sb_id = str(raw or "").strip()
+        if not sb_id:
+            continue
+        lib = _safe_child(storyboards_dir(), sb_id)
+        if lib and lib.is_dir():
+            outcome = delete_tree(lib, storyboards_dir())
+            if outcome["ok"]:
+                removed.append(sb_id)
+            else:
+                failed.extend(outcome["failed"])
+        # 各注册项目里 id 匹配的副本一并删除，避免下次打开项目时恢复回来
+        for item in _load_registry():
+            proj = _safe_project_dir(str(item.get("dir") or ""))
+            if not proj:
+                continue
+            local = proj / "storyboard"
+            if _project_storyboard_id(local) == sb_id:
+                outcome = delete_tree(local, proj)
+                if not outcome["ok"]:
+                    failed.extend(outcome["failed"])
+    if failed:
+        errors = [f"{entry['path']}: {entry['error']}" for entry in failed]
+        return web.json_response({
+            "ok": False,
+            "error": "物理删除看板失败：" + "; ".join(errors),
+            "removed": removed,
+            "failed": failed,
+            "errors": errors,
+        }, status=500)
+    return web.json_response({"ok": True, "removed": removed})
+
+
+@PromptServer.instance.routes.post("/xiaoneng-director/project/import-board")
+async def xnd_project_import_board(request: web.Request) -> web.Response:
+    """v0.46.0：把共享库看板导入到指定项目（<project>/storyboard/）。"""
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    sb_id = str((body or {}).get("id") or "").strip()
+    raw_dir = str((body or {}).get("dir") or "").strip()
+    if not sb_id or not raw_dir:
+        return web.json_response({"ok": False, "error": "缺少 id 或 dir"}, status=400)
+    src = _safe_child(storyboards_dir(), sb_id)
+    if not src or not (src / "board.html").is_file():
+        return web.json_response({"ok": False, "error": "共享库里没有这个看板"}, status=404)
+    directory = _safe_project_dir(raw_dir)
+    if not directory:
+        return web.json_response({"ok": False, "error": "项目目录不存在或越界"}, status=404)
+    dst = directory / "storyboard"
+    try:
+        if dst.is_dir():
+            outcome = delete_tree(dst, directory)
+            if not outcome["ok"]:
+                return web.json_response({
+                    "ok": False,
+                    "error": "删除旧看板副本失败：" + "; ".join(outcome["errors"]),
+                    "failed": outcome["failed"],
+                }, status=500)
+        shutil.copytree(src, dst)
+    except OSError as exc:
+        return web.json_response({"ok": False, "error": f"导入失败：{exc}"}, status=500)
+    return web.json_response({"ok": True, "id": sb_id, "dir": str(directory)})
+
+
 @PromptServer.instance.routes.post("/xiaoneng-director/project/clear-active")
 async def xnd_project_clear_active(_request: web.Request) -> web.Response:
     try:
@@ -587,32 +1030,95 @@ async def xnd_project_files(request: web.Request) -> web.Response:
 
 @PromptServer.instance.routes.post("/xiaoneng-director/project/file-delete")
 async def xnd_project_file_delete(request: web.Request) -> web.Response:
-    """v0.44.11：删除项目目录里的单个生成文件（素材视频 / 生成结果栏的删除按钮）。
-    先按 subfolder 定位，再回退项目根目录；只删文件不删目录。"""
+    """v0.44.11：删除生成文件（素材视频 / 生成结果栏的删除按钮）。
+    先按活动项目目录（subfolder → 项目根）定位；未打开项目、或产物实际落在
+    ComfyUI 输出目录（当前/启动时原始目录）时，再回退到这些输出根目录查找。
+    每个候选路径都校验不越出所属根目录；只删文件不删目录。"""
     info = active_project()
-    if not info:
-        return web.json_response({"ok": False, "error": "no active project"}, status=400)
     try:
         body = await request.json()
     except Exception:
         body = {}
     filename = str((body or {}).get("filename") or "")
-    subfolder = str((body or {}).get("subfolder") or "")
+    subfolder = str((body or {}).get("subfolder") or "").replace("\\", "/").strip("/")
+    file_type = str((body or {}).get("type") or "output").lower()
     if not filename or "/" in filename or "\\" in filename or filename in (".", ".."):
         return web.json_response({"ok": False, "error": "bad filename"}, status=400)
-    proj_dir = Path(info["dir"])
-    candidates: list[Path] = []
-    if subfolder:
-        candidates.append(proj_dir / subfolder / filename)
-    candidates.append(proj_dir / filename)
-    for cand in candidates:
+    if subfolder and any(part in ("", ".", "..") for part in subfolder.split("/")):
+        return web.json_response({"ok": False, "error": "bad subfolder"}, status=400)
+    roots: list[Path] = []
+    if file_type == "input":
+        # 浏览器上传的参考素材固定落在 input/<UPLOAD_SUBDIR>，只允许单层直接上传文件
+        from minimax_h3_timeline_director import UPLOAD_SUBDIR
+        upload_root = _input_dir().resolve() / UPLOAD_SUBDIR
+        if subfolder and subfolder != UPLOAD_SUBDIR:
+            return web.json_response({"ok": False, "error": "bad subfolder for input type"}, status=400)
+        roots.append(upload_root)
+    elif file_type == "output":
+        if info:
+            roots.append(Path(info["dir"]))
+        for raw in (
+            str(_folder_paths.get_output_directory()) if _folder_paths is not None else "",
+            _ORIGINAL_OUTPUT_DIR,
+        ):
+            if raw:
+                roots.append(Path(raw))
+    else:
+        return web.json_response({"ok": False, "error": "bad type"}, status=400)
+    if not roots:
+        return web.json_response({"ok": False, "error": "no active project"}, status=400)
+    seen: set[str] = set()
+    found: list[tuple[Path, Path]] = []
+    for root in roots:
         try:
-            if cand.is_file():
-                cand.unlink()
-                return web.json_response({"ok": True, "deleted": cand.relative_to(proj_dir).as_posix()})
-        except OSError as exc:
-            return web.json_response({"ok": False, "error": str(exc)}, status=500)
-    return web.json_response({"ok": False, "error": "not found"}, status=404)
+            root_real = root.resolve()
+        except OSError:
+            continue
+        key = str(root_real).lower() if os.name == "nt" else str(root_real)
+        if key in seen:
+            continue
+        seen.add(key)
+        candidates: list[Path] = []
+        if file_type == "output" and subfolder:
+            candidates.append(root_real / subfolder / filename)
+        candidates.append(root_real / filename)
+        for cand in candidates:
+            try:
+                resolved = cand.resolve()
+                resolved.relative_to(root_real)  # 防路径穿越/符号链接越界
+            except (OSError, ValueError):
+                continue
+            if resolved.is_file():
+                found.append((resolved, root_real))
+    if not found:
+        return web.json_response({"ok": False, "error": "not found"}, status=404)
+    deleted: list[str] = []
+    failed: list[dict[str, str]] = []
+    for resolved, root_real in found:
+        try:
+            outcome = delete_file(resolved, root_real)
+        except UnsafeDeletePath as exc:
+            failed.append({"path": str(resolved), "error": str(exc)})
+            continue
+        if outcome["ok"] and outcome["deleted"]:
+            deleted.append(resolved.relative_to(root_real).as_posix())
+        elif not outcome["ok"]:
+            failed.append({"path": str(resolved), "error": outcome["error"]})
+    if failed:
+        errors = [f"{entry['path']}: {entry['error']}" for entry in failed]
+        return web.json_response({
+            "ok": False,
+            "error": "物理删除失败：" + "; ".join(errors),
+            "deleted": deleted,
+            "failed": failed,
+            "errors": errors,
+        }, status=500)
+    return web.json_response({
+        "ok": True,
+        "deleted": deleted[0] if deleted else filename,
+        "deletedPaths": deleted,
+        "root": str(found[-1][1]),
+    })
 
 
 @PromptServer.instance.routes.post("/xiaoneng-director/project/asset-slots")
@@ -709,7 +1215,7 @@ async def xnd_project_asset_slots(request: web.Request) -> web.Response:
                     dest = src
                 w, h = _dims(dest)
                 entry = {"id": f"xndp_img_{num}_{token}", "file": str(dest.relative_to(in_dir)).replace("\\", "/"),
-                         "name": src.name, "width": w, "height": h}
+                         "name": src.name, "width": w, "height": h, "globalIndex": num}
                 images_out.append(entry)
                 img_id[num] = entry["id"]
             seg_imgs.append(img_id[num])
@@ -727,7 +1233,8 @@ async def xnd_project_asset_slots(request: web.Request) -> web.Response:
                 except OSError:
                     dest = src
                 entry = {"id": f"xndp_aud_{num}_{token}", "file": str(dest.relative_to(in_dir)).replace("\\", "/"),
-                         "name": src.name, "duration": _dur(dest), "trimStart": 0, "audioMode": "reference"}
+                         "name": src.name, "duration": _dur(dest), "trimStart": 0, "audioMode": "reference",
+                         "globalIndex": num}
                 audios_out.append(entry)
                 aud_id[num] = entry["id"]
             seg_auds.append(aud_id[num])

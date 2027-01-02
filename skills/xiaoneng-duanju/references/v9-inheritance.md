@@ -1,8 +1,8 @@
 # V9 规则底座继承与 H3 适配索引
 
-本 skill 的**规则底座**已由 `v8-manju-laoli`（V8.2.0-SLIM）升级为 **`manju-laoli-skill` V9.0.0**（<https://github.com/lixiaoxiao9888-create/manju-laoli-skill>，MIT），**产出管线不变**：「资产图直接参考生视频」八产物 + MiniMax H3 Ref2VA + 单文件离线 HTML 工作台（`{剧名}短剧看板`），看板格式锁定见 `SKILL.md` §3.1。
+本 skill 的**规则底座**已由 `v8-manju-laoli`（V8.2.0-SLIM）升级为 **`manju-laoli-skill` V9.0.0**（<https://github.com/lixiaoxiao9888-create/manju-laoli-skill>，MIT），**产出管线不变**：「资产图直接参考生视频」七产物 + MiniMax H3 Ref2VA + 单文件离线 HTML 工作台（`{剧名}短剧看板`），看板格式锁定见 `SKILL.md` §3.1。
 
-> **升级原则**：底座升级只升「规则、门禁、导演思考、检索与预算纪律」，**不回退本 skill 已裁定的八产物格式、H3 六段式、全局资产号、分辨率选择门（1a）、段间引导默认 39 帧（6d）、镜头优先合并（6e）与看板锁定结构**。V9 中与 Seedance 绑定、与 H3 Ref2VA 冲突的条目按本文件「适配边界」改写，不照搬。
+> **升级原则**：底座升级只升「规则、门禁、导演思考、检索与预算纪律」，**不回退本 skill 已裁定的七产物格式、H3 六段式、全局资产号、分辨率选择门（1a）、段间引导默认 39 帧（6d）、镜头优先合并（6e）与看板锁定结构**。V9 中与 Seedance 绑定、与 H3 Ref2VA 冲突的条目按本文件「适配边界」改写，不照搬。
 > 历史 V8 索引见 `references/v8-inheritance.md`（归档）。
 
 ## 一、V9 相对 V8 的底座升级项
@@ -12,12 +12,12 @@
 | 1 | **三组 8 项 + D 段缝 = 9 项必选锁**，锁凭证 `src=user` 机检断言（L1~L7，禁代填/禁回显/禁摘要当源头） | `short-drama-director/SKILL.md` §〇、`scripts/check_locks.py` | `SKILL.md` §一.1 + `scripts/check_locks.py` / `validate.py` 首门；九项锁的 H3 值见 §三 |
 | 2 | **9 条烧钱 P0 硬红线**（代码级 `FAIL`，出稿前逐条过目） | `short-drama-director/SKILL.md` §「出稿前 9 条烧钱 P0 硬红线」、README | `SKILL.md` §一.1m；逐条 H3 适配口径见 §二 |
 | 3 | **双前置导演思考门**（剧本前 D1~D5 戏核思考单 ≤150 字；分镜前 V1~V5 视听意图单 ≤200 字，只读继承 D1~D5，末尾落位核销） | `short-drama-director/SKILL.md` §「V9.0.0 双前置导演思考门」 | 与 `SKILL.md` §一.1j 导演前置可拍性思考门合流；写入 `SYNOPSIS` 与分镜脚本，**不进 H3 正文** |
-| 4 | **动态精简指令编译**（开场锁齐备后编译 ≤6,000 字零分支本集执行指令，实时同步 9 条 P0 与单张影调卡） | `short-drama-director/scripts/compile_episode_brief.py` | 本 skill 以 `data.py` 单一真相源 + `build.py` 编译八产物承担等价职责；长剧集按阶段只加载 `references/` 当前所需切片 |
+| 4 | **动态精简指令编译**（开场锁齐备后编译 ≤6,000 字零分支本集执行指令，实时同步 9 条 P0 与单张影调卡） | `short-drama-director/scripts/compile_episode_brief.py` | 本 skill 以 `data.py` 单一真相源 + `build.py` 编译七产物承担等价职责；长剧集按阶段只加载 `references/` 当前所需切片 |
 | 5 | **LLM Wiki 检索导航律**（根 `WIKI_INDEX.md` + `wiki_engine.py --query`，先精准召回 3~5 份原子词条，严禁首轮全量灌上下文） | `WIKI_INDEX.md`、`short-drama-director/scripts/wiki_engine.py` | 见 §五；需要 V9 细则时按 `short-drama-director/references/` 路径按需读取，禁止一次全量载入 55 份规则库 |
 | 6 | **三防铁律 + 预算铁律**（开工建交付契约 checklist / 回权威源落字 / 交付契约核销；单批 ≤8,000 token、按结构切批、落盘即验、打断不重开） | `short-drama-director/SKILL.md` §「三防铁律」「预算铁律」 | `SKILL.md` §一.4 单一真相源 + §6 交付前总检；对应 `data.py` → `build.py`/`build_board.py` → `validate.py` 闭环 |
 | 7 | **唯一权威归属表 + 4 条元规则**（同概念单一权威 / 挂载即生效 / 禁令必须配供给 / 断言只锁唯一权威常量） | `short-drama-director/SKILL.md` §一、§「现行规则域总览」 | 本文件 §六；本 skill 规则域冲突时按 §六裁决顺序 |
 | 8 | **C1~C41 机检分组与 V9 核心工业法则**（法则 17 镜长由剧情倒推 / 法则 20·★ 节奏服务剧情 / 法则 22 禁令三改法 / 法则 23 首镜单主体锚定） | `short-drama-director/SKILL.md` §三、`references/master-handbook.md` | 可机检项按 §二与 §五吸收进 `validate.py`；文案纪律与 §一.1k 词根清洗合流 |
-| 9 | **规则库 55 份 / 1 总控 + 10 子技能 / 四层纵深** | `short-drama-director/references/`、`sd-*-engine/` | 作为**按需查阅的外围参考库**，不替代本 skill 的八产物格式规范（`references/prompt-formats.md` 等） |
+| 9 | **规则库 55 份 / 1 总控 + 10 子技能 / 四层纵深** | `short-drama-director/references/`、`sd-*-engine/` | 作为**按需查阅的外围参考库**，不替代本 skill 的七产物格式规范（`references/prompt-formats.md` 等） |
 
 ## 二、9 条烧钱 P0 硬红线 · H3 Ref2VA 适配表
 
@@ -73,7 +73,7 @@ V9 开场锁 = **三组 8 项 + D 段缝（仅多段）= 9 项**，交付形态�
 | 规则域 | 唯一权威（本管线） | 其余文件边界 |
 |---|---|---|
 | 立项锁与验收 | `SKILL.md` §一.1 + `scripts/check_locks.py` | 本文件 §三只做 V9 对照 |
-| 八产物格式与看板 | `SKILL.md` §三/§3.1 + `references/prompt-formats.md` | V9 七段式/迷你工作台不覆盖 |
+| 七产物格式与看板 | `SKILL.md` §三/§3.1 + `references/prompt-formats.md` | V9 七段式/迷你工作台不覆盖 |
 | H3 提示词书写 | `references/h3-prompt-guide.md` | V9 `model-adapters.md` §5 仅参照语义风险 |
 | 分段续写 | `references/segment-continuation.md` | V9 `segment-splicing.md` 仅参照 D 锁思路 |
 | 导演前置与词根清洗 | `references/director-prethinking.md` + `references/word-root-cleaning.md` | V9 D1~D5/V1~V5 与本文件 §四合流 |
@@ -91,4 +91,4 @@ V9 开场锁 = **三组 8 项 + D 段缝（仅多段）= 9 项**，交付形态�
 ## 七、版本锚点
 
 - 底座参考：**manju-laoli-skill V9.0.0**（2026-12-22），<https://github.com/lixiaoxiao9888-create/manju-laoli-skill>（MIT），主分支 `main`；核心文件 `short-drama-director/SKILL.md`、`short-drama-director/README.md`、`README.md`、`WIKI_INDEX.md`。
-- 本 skill 产出管线版本：xiaoneng-duanju v1.6.64（八产物 + MiniMax H3 Ref2VA + HTML 工作台）；本次仅升级规则底座至 V9，管线版本号不变。
+- 本 skill 产出管线版本：xiaoneng-duanju v1.6.64（七产物 + MiniMax H3 Ref2VA + HTML 工作台）；本次仅升级规则底座至 V9，管线版本号不变。

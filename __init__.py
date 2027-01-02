@@ -1,5 +1,17 @@
 """Xiaoneng Director for ComfyUI."""
 
+# ComfyUI 的 load_custom_node（nodes.py）用 spec_from_file_location 加载本包，
+# 不把本目录放进 sys.path；子模块里的 flat 兄弟导入（如
+# `from director_physical_delete import ...`）会因此 ModuleNotFoundError，
+# 导致整包 IMPORT FAILED、顶栏入口按钮与导演台路由全部消失。
+# 这里在首次相对导入之前把目录补进 sys.path，保证新旧两种加载方式都可用。
+import os as _os
+import sys as _sys
+
+_PKG_DIR = _os.path.dirname(_os.path.abspath(__file__))
+if _PKG_DIR not in _sys.path:
+    _sys.path.insert(0, _PKG_DIR)
+
 from .minimax_h3_timeline_director import (
     MiniMaxH3DirectorSaveVideo,
     MiniMaxH3TimelineDirector,
@@ -65,7 +77,6 @@ from . import director_agent_api  # noqa: F401  仅保留 _call_llm（字幕翻�
 from . import director_edit_api  # noqa: F401  视频剪辑模块 API（v0.33.0）
 from . import standalone_app  # noqa: F401  独立软件模式页面 /xiaoneng-director
 from . import xiaoneng_model_api  # noqa: F401  图像模块模型目录浏览 API（设置面板）
-from . import vram_yield  # noqa: F401  显存仲裁：加载模型前先让 Basalt 让卡（修一键生成 OOM）
 from . import stage_state  # noqa: F401  生成阶段状态存储 + /xiaoneng-director/stage-state 路由
 from . import origin_trust  # noqa: F401  v0.44.17 放行 dsh-app:// 嵌入源 Origin（修 WS 403）
 
@@ -158,6 +169,23 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "xiaoneng_VoiceGen": "小能·自定义音色",
     "xiaoneng_FrameInterpUpscale": "小能·插帧&放大",
 }
+
+# 内嵌外部依赖节点：让导演台不依赖其他 custom_nodes 插件即可运行全部功能。
+# 上游许可证见 vendor_nodes/LICENSE.*
+try:
+    from .vendor_nodes import (
+        NODE_CLASS_MAPPINGS as _VENDOR_NODES,
+        NODE_DISPLAY_NAME_MAPPINGS as _VENDOR_NAMES,
+    )
+    for _name, _cls in _VENDOR_NODES.items():
+        if _name not in NODE_CLASS_MAPPINGS:
+            NODE_CLASS_MAPPINGS[_name] = _cls
+    for _name, _label in _VENDOR_NAMES.items():
+        if _name not in NODE_DISPLAY_NAME_MAPPINGS:
+            NODE_DISPLAY_NAME_MAPPINGS[_name] = _label
+    print(f"[xiaoneng-director] vendored nodes registered: {len(_VENDOR_NODES)}")
+except Exception as _exc:
+    print(f"[xiaoneng-director] vendor_nodes registration failed: {_exc}")
 
 WEB_DIRECTORY = "./js"
 

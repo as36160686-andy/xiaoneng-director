@@ -36,6 +36,7 @@ from .minimax_h3_finite_segments import (
     _silent_audio_interval,
     _tela_accel_settings,
     resolve_engine_force,
+    engine_allows_tela,
     wrap_model_with_comfy_accelerators,
 )
 from .tela_handoff import can_use_tela_single_stage
@@ -383,7 +384,7 @@ class MiniMaxH3FiniteSegmentVideoSampler(io.ComfyNode):
                         live_preview_total=int(finite["segment_count"]),
                         live_preview_every=max(1, int(live_preview_every)),
                     )
-                elif (engine_force != "comfyui" and can_use_tela_single_stage(model, sampler, sigmas)):
+                elif (engine_allows_tela(engine_force) and can_use_tela_single_stage(model, sampler, sigmas)):
                     sampled = graph.node(
                         "MiniMaxH3InternalSampler", id=f"video_sample_{number}",
                         model=prepared.out(2), positive=prepared.out(0),

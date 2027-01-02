@@ -25,6 +25,7 @@ from .minimax_h3_finite_segments import (
     SEGMENT_CACHE_FOLDER,
     _reset_segment_cache_indexes,
 )
+from director_physical_delete import UnsafeDeletePath, delete_file
 
 log = logging.getLogger("xiaoneng_director.CacheAPI")
 
@@ -110,10 +111,13 @@ async def cache_clear_route(request: web.Request) -> web.Response:
                 if resolved.parent != root_resolved:
                     continue
                 size = _size(resolved)
-                resolved.unlink()
-                deleted += 1
-                freed += size
-            except OSError as exc:
+                outcome = delete_file(resolved, root_resolved)
+                if outcome["ok"] and outcome["deleted"]:
+                    deleted += 1
+                    freed += size
+                elif not outcome["ok"]:
+                    errors.append(f"{path.name}: {outcome['error']}")
+            except (OSError, UnsafeDeletePath) as exc:
                 errors.append(f"{path.name}: {exc}")
 
         # The lazy fallback scanners memoise file lists in module globals. Reset
@@ -125,7 +129,7 @@ async def cache_clear_route(request: web.Request) -> web.Response:
 
         remaining = _cache_entries(root)
         return web.json_response({
-            "ok": True,
+            "ok": not errors,
             "scope": scope,
             "directory": str(root),
             "deleted": deleted,
@@ -133,7 +137,7 @@ async def cache_clear_route(request: web.Request) -> web.Response:
             "remaining": len(remaining),
             "remainingBytes": sum(_size(p) for p in remaining),
             "errors": errors,
-        })
+        }, status=500 if errors else 200)
     except Exception:
         log.exception("Segment cache clear failed")
         return web.json_response({"error": "Cannot clear segment cache"}, status=500)

@@ -718,10 +718,23 @@ def progressive_sample(model, positive, negative, vae, latent_image, sampler, si
     tela_loras_low = tela_loras_high = ()
     tela_lib = None
     # 引擎自由切换：engine_force=comfyui 时完全跳过 Tela 资格检查，强制原生采样；
-    # auto/tela 都先做资格检查（tela 是「优先 Tela、不合格则回退并告警」）。
+    # auto 按本机实测优先引擎（见 launcher/config.standalone.json 的 engine_auto_prefer，
+    # 默认 comfyui：8GiB 显存下 Tela 需流式加载 18.1GiB 权重且每段有 ~9.9s DLL 初始化）；
+    # tela 是「强制 Tela、不合格则回退并告警」。
     force_native = str(engine_force).strip().lower() == "comfyui"
     force_tela = str(engine_force).strip().lower() == "tela"
-    if not force_native and _tela_handoff is not None and video and b == 1 and c == 24 and len(audio_streams) <= 1 and h % 2 == 0 and w % 2 == 0 and H % 2 == 0 and W % 2 == 0:
+    def _auto_preferred_engine():
+        try:
+            import json as _json
+            from pathlib import Path as _Path
+            _cfg = _Path(__file__).resolve().parents[1] / "launcher" / "config.standalone.json"
+            _val = str(_json.loads(_cfg.read_text(encoding="utf-8")).get("engine_auto_prefer", "comfyui")).strip().lower()
+            return _val if _val in ("tela", "comfyui") else "comfyui"
+        except Exception:
+            return "comfyui"
+
+    allow_tela = force_tela or (not force_native and _auto_preferred_engine() == "tela")
+    if allow_tela and _tela_handoff is not None and video and b == 1 and c == 24 and len(audio_streams) <= 1 and h % 2 == 0 and w % 2 == 0 and H % 2 == 0 and W % 2 == 0:
         ck_low, samp_low, reason_low = _tela_handoff.check_tela_eligibility(
             model, positive_low, sampler, cfg=cfg, highres_tiling=highres_tiling,
         )
@@ -765,6 +778,8 @@ def progressive_sample(model, positive, negative, vae, latent_image, sampler, si
 
         if force_native:
             _reason = "用户强制选择 ComfyUI 原生采样"
+        elif not allow_tela:
+            _reason = "自动模式优先 ComfyUI（本机同参实测 69.37s < Tela 75.92s；可在 launcher/config.standalone.json 配置 engine_auto_prefer=tela 切换）"
         elif use_tela:
             _reason = "Tela 资格检查通过（低清/高清均合格）"
             if tela_accel is not None:

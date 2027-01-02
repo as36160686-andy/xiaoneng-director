@@ -42,12 +42,51 @@ async def standalone_app(_request: web.Request) -> web.Response:
     )
 
 
+def _fill_blank_model_widgets(workflow: dict) -> None:
+    """Fill empty model selector widgets with the installed defaults.
+
+    随包工作流在不同机器上打开时，模型下拉可能为空字符串，ComfyUI 校验
+    ``Value not in list`` 会导致点运行无反应。用节点自身的默认模型探测函数
+    补齐，保证独立模式自动载入的工作流始终可直接运行。
+    """
+    try:
+        import importlib
+
+        m = importlib.import_module("minimax_h3_timeline_director")
+        defaults = {
+            4: m._fs_default_unet(),
+            5: m._fs_default_clip(),
+            6: m._fs_default_video_vae(),
+            7: m._fs_default_audio_vae(),
+        }
+    except Exception:
+        log.exception("xiaoneng-director: cannot resolve default models for bundled workflow")
+        return
+    for node in workflow.get("nodes") or []:
+        if node.get("type") != "MiniMaxH3TimelinePlanner":
+            continue
+        values = node.get("widgets_values")
+        if not isinstance(values, list) or len(values) < 8:
+            continue
+        for idx, default in defaults.items():
+            if values[idx] in ("", None) and default:
+                values[idx] = default
+
+
 async def director_workflow(_request: web.Request) -> web.Response:
     """Return the bundled director workflow JSON (for standalone auto-mount)."""
     try:
         text = WORKFLOW_PATH.read_text(encoding="utf-8")
     except OSError as exc:
         return web.Response(text=str(exc), status=404)
+    try:
+        import json
+
+        data = json.loads(text)
+        _fill_blank_model_widgets(data)
+        text = json.dumps(data, ensure_ascii=False)
+    except Exception:
+        log.exception("xiaoneng-director: failed to patch bundled workflow defaults")
     return web.Response(
         text=text, content_type="application/json", charset="utf-8", headers=_NO_STORE
     )

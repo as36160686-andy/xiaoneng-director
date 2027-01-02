@@ -6,8 +6,8 @@
                      face=面部, hair=发型, hair_acc=发饰, outfit=服装(带材质),
                      accessory=配饰, body_acc=身体标志物,
                      side=侧面, body_side=纯身体侧面, back=背面, aura=气质)
-  ★ v1.6.51 规则：gender / nationality 为角色必填字段，三套资产图提示词首句逐字带出。
-  ★ v1.6.54 规则：hair / hair_acc 为角色必填字段，三套资产图左区头部特写逐字带出发型与发饰。
+  ★ v1.6.51 规则：gender / nationality 为角色必填字段，资产图提示词首句逐字带出。
+  ★ v1.6.54 规则：hair / hair_acc 为角色必填字段，资产图左区头部特写逐字带出发型与发饰。
   OBS_SCENE[n] = dict(kind=场景类型, tone=色调(带修饰), spots=[方位短语×6], light=光照句, mood=整体构图句)
   OBS_PROP[n]  = dict(name=道具名, look=全貌, detail=关键细节, light=光照句)
 
@@ -27,9 +27,9 @@ ZERO_TEXT = "画面上不应出现任何文字、水印或乱码符号。"
 # ============================================================================
 # v1.6.48 用户裁定：所有任务（所有项目）的角色资产图提示词统一按此模板编排。
 # 七句骨架逐字保留（16:9 横屏、5 View 三分区 + 手部纪律），细节作为补充句接在对应分区句之后，
-# 三套模型（MOSS/H3Image/Qwen）的角色部分完全一致，场景/道具仍按各自规范。
+# 资产图提示词（Qwen Image 2.1）角色部分统一按此骨架编排。
 # 全局图片数量锁定为 5 张，故 v1.6.37 的局部特写格自本版起不再注入（crop 入参兼容保留）。
-# v1.6.53 规则（用户裁定）：人物手中不拿道具——第七句固定注入，三套模型共用。
+# v1.6.53 规则（用户裁定）：人物手中不拿道具——第七句固定注入。
 # 校验器逐字检查这七句。
 # ============================================================================
 CHAR_TEMPLATE = [
@@ -125,106 +125,14 @@ def build_all(OBS_CHAR, OBS_SCENE, OBS_PROP):
 
 
 # ============================================================================
-# v1.6.46 三套模型提示词规范渲染器（共享同一份 OBS_* 结构化数据）
-#   - MOSS-Image：长自然语言、主体+动作→场景→位置构图→光线材质→色调氛围，
-#     画面文字用引号；关 Prompt Enhance；排除项以正向句写进正文。
-#   - MiniMax H3 Image：描述整张图、每个元素给位置、末尾简短排除清单。
-#   - Qwen Image 2.1：画种定调句+主体细节+环境+光线镜头+末尾一行描述性风格标签，
+# 资产图提示词渲染器（Qwen Image 2.1，唯一一套）
+#   - 画种定调句+主体细节+环境+光线镜头+末尾一行描述性风格标签，
 #     中英等价、比例不写正文、禁评分型标签、否定改正向陈述。
-# 三套共享 OBS_CHAR/OBS_SCENE/OBS_PROP 与全部结构锚句；只在组织与措辞风格上区分。
+# 角色走用户模板骨架，场景/道具走镜头视角与单张锚点。
 # ============================================================================
-
-# v1.6.47：三套模型（Moss/H3Image/Qwen）的角色资产图统一走用户模板骨架，
-# 六句逐字一致，仅场景/道具保留各自模型规范。
-def _moss_char(n, d):
-    outfit = _strip_head(d['outfit'])
-    body_acc = d.get('body_acc') or d.get('accessory', '')
-    body_side = d.get('body_side') or d.get('side', '')
-    back = d['back'][2:] if d['back'].startswith('背面') else d['back']
-    return _char_prompt_core(d, outfit, body_acc, body_side, back, d.get('detail_crop'))
-
-
-def _moss_scene(n, d):
-    spots = "；".join(d['spots'])
-    return " ".join([
-        f"一张16:9横幅的真实写实场景空镜摄影作品，主体是{d['kind']}、色调为{d['tone']}，"
-        "电影摄像机贴近人眼高度的平视机位、真实纵深与透视，画面中没有人。",
-        f"各元素在画面中的位置依次是：{spots}。",
-        d['light'],
-        "前景、中景、背景层次分明，空间陈设位置固定、构图稳定，是摄像机视角所见的真实无人空镜，"
-        "材质纹理如实还原、不卡通不绘画不渲染。",
-        "画面里没有任何需要阅读的文字或标识。",
-        ZERO_TEXT,
-    ])
-
-
-def _moss_prop(n, d):
-    return " ".join([
-        f"一张16:9横幅的真实写实道具照片，纯白无缝背景，画面正中只有{d['name']}：{d['look']}。",
-        f"细节上{d['detail']}；道具居中对焦、位置固定、无遮挡、单张完整画面、无分格、无手无人展示。",
-        d['light'],
-        "材质纹理按实物如实还原、不卡通不绘画不渲染，画面里没有任何需要阅读的文字或标识。",
-        ZERO_TEXT,
-    ])
-
-
-def _h3image_char(n, d):
-    outfit = _strip_head(d['outfit'])
-    body_acc = d.get('body_acc') or d.get('accessory', '')
-    body_side = d.get('body_side') or d.get('side', '')
-    back = d['back'][2:] if d['back'].startswith('背面') else d['back']
-    return _char_prompt_core(d, outfit, body_acc, body_side, back, d.get('detail_crop'))
-
-
-def _h3image_scene(n, d):
-    spots = "；".join(d['spots'])
-    return " ".join([
-        "一张16:9横幅的真实写实场景空镜照片，电影摄影机平视机位、贴近人眼高度、真实纵深透视，"
-        f"呈现{d['kind']}、色调{d['tone']}，画面里没有人。",
-        f"元素位置：{spots}。",
-        d['light'],
-        "各陈设位置固定、构图稳定，是摄像机视角所见的真实无人空镜，材质纹理如实还原、"
-        "不卡通不绘画不三维渲染。",
-        ZERO_TEXT,
-        "不要出现人物，不要出现多余物件，不要剖面墙或建筑剖面。",
-    ])
-
-
-def _h3image_prop(n, d):
-    return " ".join([
-        f"一张16:9横幅的真实写实道具照片，纯白无缝背景，画面正中位置只有{d['name']}：{d['look']}。",
-        f"细节上{d['detail']}；道具居中、单张完整画面、无分格、无手无人展示、位置固定无遮挡。",
-        d['light'],
-        "材质纹理按实物如实还原，不卡通不绘画不三维渲染。",
-        ZERO_TEXT,
-        "不要出现手，不要出现人物，不要出现多余道具。",
-    ])
-
-
-def build_all_moss(OBS_CHAR, OBS_SCENE, OBS_PROP):
-    """MOSS-Image 规范：长自然语言、位置构图、光线材质、色调氛围、正文内正向排除句。"""
-    out = {}
-    for n, d in OBS_CHAR.items():
-        out[n] = _moss_char(n, d)
-    for n, d in OBS_SCENE.items():
-        out[n] = _moss_scene(n, d)
-    for n, d in OBS_PROP.items():
-        out[n] = _moss_prop(n, d)
-    return out
-
-
-def build_all_h3image(OBS_CHAR, OBS_SCENE, OBS_PROP):
-    """MiniMax H3 Image 规范：描述整张图+逐元素位置+末尾简短排除清单。"""
-    out = {}
-    for n, d in OBS_CHAR.items():
-        out[n] = _h3image_char(n, d)
-    for n, d in OBS_SCENE.items():
-        out[n] = _h3image_scene(n, d)
-    for n, d in OBS_PROP.items():
-        out[n] = _h3image_prop(n, d)
-    return out
-
-
 def build_all_qwen(OBS_CHAR, OBS_SCENE, OBS_PROP):
-    """Qwen Image 2.1 规范：画种定调句+五段式+末尾描述性风格标签（即原 build_all）。"""
+    """资产图提示词（Qwen Image 2.1）：画种定调句+五段式+末尾描述性风格标签。"""
     return build_all(OBS_CHAR, OBS_SCENE, OBS_PROP)
+
+
+build_all_asset_prompt = build_all_qwen  # 兼容别名：资产图提示词

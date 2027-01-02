@@ -473,15 +473,14 @@ def push_stage(
         }
         if engine:
             payload["engine"] = str(engine)
+        # 单态快照的 msg 字段沿用「步数」文案，保持旧消费方（/stage-state）日志可读。
+        payload["msg"] = f"{max(0, int(step))}/{max(0, int(step_total))}" if step_total else ""
         # v0.44.16：视频阶段也写入内存状态，WS 缺失时前端可轮询兜底。
+        # 2026-12-29：改推完整 payload 入事件环（含 segment/step/engine），
+        # 让补漏轮询能还原段进度与步数，而不是只剩一条截断快照。
         try:
             from . import stage_state
-            stage_state.record(
-                str(stage),
-                payload["stage_label"],
-                "stage",
-                f"{int(step)}/{int(step_total)}" if step_total else "",
-            )
+            stage_state.push_event(payload)
         except Exception:
             pass
         from server import PromptServer

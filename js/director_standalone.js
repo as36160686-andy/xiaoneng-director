@@ -130,6 +130,30 @@ function workbenchCss() {
       color:#061312; font-weight:700; }
     .xnd-run-btn-top:hover:not(:disabled) { filter:brightness(1.12); }
     #xnd-shell[data-theme="light"] .xnd-run-btn-top { color:#ffffff; }
+    /* 引擎控制条（顶栏）：启动/重启/停止/更新 → launcher sidecar 127.0.0.1:47657 */
+    .xnd-engine-bar { display:flex; align-items:center; gap:5px; flex:none; }
+    .xnd-eng-btn { height:26px; padding:0 9px; border-radius:7px; border:1px solid var(--xl2); background:var(--xbtn);
+      color:var(--xt); font:inherit; font-size:11px; cursor:pointer; transition:background .12s,border-color .12s; flex:none; white-space:nowrap; }
+    .xnd-eng-btn:hover:not(:disabled) { background:var(--xbtn-h); border-color:var(--xnd-cyan); }
+    .xnd-eng-btn:disabled { opacity:.45; cursor:not-allowed; }
+    .xnd-eng-btn.eng-start { border-color:#2d8d80; color:#7fe7db; }
+    .xnd-eng-btn.eng-stop { border-color:#a64250; color:#ffd7dc; }
+
+    #xnd-shell[data-theme="light"] .xnd-eng-btn.eng-start { color:#0e6f63; }
+    #xnd-shell[data-theme="light"] .xnd-eng-btn.eng-stop { background:#fde8ec; color:#8f2638; }
+    /* v0.44.18：更新按钮平时置灰；探测到导演台/ComfyUI 有新提交时点亮（呼吸光）+ 右侧提示 */
+    .xnd-eng-btn.eng-update { border-color:#3f5a8a; color:#cfe0ff; }
+    .xnd-eng-btn.eng-update.available { border-color:#5b83e8; color:#eaf1ff; background:linear-gradient(180deg,#3d5fbd 0%,#2c4794 100%); animation:xndUpdPulse 1.8s ease-in-out infinite; }
+    @keyframes xndUpdPulse { 0%,100% { box-shadow:0 0 0 1px #5b83e866, 0 0 6px #5b83e844; } 50% { box-shadow:0 0 0 1px #7ea1ffaa, 0 0 14px #7ea1ff77; } }
+    /* v0.45.2：启动/重启/停止/更新操作进行中时对应按钮闪烁表示工作状态，结束后停止 */
+    @keyframes xndOpBlink { 0%,100% { opacity:1; } 50% { opacity:.3; } }
+    .xnd-eng-btn.xnd-op-busy { animation:xndOpBlink .9s ease-in-out infinite; border-color:var(--xnd-cyan); }
+    #xnd-shell[data-theme="light"] .xnd-eng-btn.xnd-op-busy { border-color:#2f7fe0; }
+    .xnd-upd-hint { font-size:10px; color:#9db9ff; white-space:nowrap; flex:none; max-width:170px; overflow:hidden; text-overflow:ellipsis; }
+    #xnd-shell[data-theme="light"] .xnd-eng-btn.eng-update { color:#20488c; border-color:#a9c0e8; background:#eaf1fd; }
+    #xnd-shell[data-theme="light"] .xnd-eng-btn.eng-update.available { background:linear-gradient(180deg,#dbe8ff 0%,#c3d7ff 100%); color:#1c3f8f; }
+    #xnd-shell[data-theme="light"] .xnd-upd-hint { color:#3b62c4; }
+
     /* 顶栏全局状态条：2026-12-28 按用户要求删除「运行」左侧的状态文字+进度条。
        元素仍被 setStatus 绑定（避免空引用），仅整体隐藏。 */
     .xnd-global-status { display:none; }
@@ -670,9 +694,16 @@ function buildShell() {
       <div class="xnd-project-bar" data-role="project-bar">
         <button class="xnd-project-btn primary" type="button" data-action="project-new" title="${t("新建全局项目：选择项目保存目录并清空当前所有模块", "New global project: choose a folder and clear all modules")}">${t("新建项目", "New")}</button>
         <button class="xnd-project-btn" type="button" data-action="project-save" title="${t("保存当前项目（所有模块状态与素材）", "Save the current project (all modules and media)")}">${t("保存项目", "Save")}</button>
-        <button class="xnd-project-btn" type="button" data-action="project-open" title="${t("打开项目：清空当前所有模块并加载所选项目", "Open a project: clear all modules and load the selected project")}">${t("打开项目", "Open")}</button>
+        <button class="xnd-project-btn" type="button" data-action="project-open" title="${t("项目管理：查看/打开/删除全部项目（一个项目一个故事），支持勾选批量管理；未绑定项目的看板也可在这里导入或删除", "Projects manager: view / open / delete all projects (one project, one story), with batch selection; unbound boards can be imported or deleted here")}">${t("项目管理", "Projects")}</button>
       </div>
       <span class="xnd-pill on" data-role="conn"><i></i><span class="xnd-pill-text">${t("引擎已连接", "Engine connected")}</span></span>
+      <div class="xnd-engine-bar" data-role="engine-bar">
+        <button class="xnd-eng-btn eng-start" type="button" data-action="eng-start" title="${t("启动引擎（ComfyUI 服务）；手动停止后由此再次拉起", "Start the engine (ComfyUI service); use this to start it again after a manual stop")}">${t("启动", "Start")}</button>
+        <button class="xnd-eng-btn" type="button" data-action="eng-restart" title="${t("重启引擎（杀掉进程树后重新拉起）", "Restart the engine (kill the process tree and start again)")}">${t("重启", "Restart")}</button>
+        <button class="xnd-eng-btn eng-stop" type="button" data-action="eng-stop" title="${t("停止引擎（停止后看门狗不会自动复活，需点「启动」恢复）", "Stop the engine (the watchdog won't auto-revive it until you press Start)")}">${t("停止", "Stop")}</button>
+        <button class="xnd-eng-btn eng-update" type="button" data-action="eng-update" title="${t("更新导演台插件与 ComfyUI：探测到 GitHub 有新提交时按钮点亮，点击拉取更新并重启引擎生效", "Update director plugin & ComfyUI: lights up when GitHub has new commits; click to pull and restart the engine")}">${t("更新", "Update")}</button>
+        <span class="xnd-upd-hint" data-role="upd-hint"></span>
+      </div>
       <span class="xnd-pill" data-role="queue"><i></i><span class="xnd-pill-text">${t("队列空闲", "Queue idle")}</span></span>
       <div class="xnd-spacer"></div>
       <span class="xnd-global-status" data-role="global-status"></span>
@@ -732,9 +763,312 @@ function buildShell() {
   xndInstallImageZoom(shell);
   generationCtl = installGenerationModes({ shell, getDirectorUI: () => mountedUI }) || generationCtl;
   projectCtl = installProjectManager({ shell, getDirectorUI: () => mountedUI, generationCtl }) || projectCtl;
+  // v0.46.0：故事看板模块的空状态/工具条按钮通过该事件唤起项目管理弹窗
+  if (!window.__xndProjEventBound) {
+    window.__xndProjEventBound = true;
+    window.addEventListener("xnd:open-projects", () => {
+      try { projectCtl?.openProjectsDialog?.(); } catch (_) {}
+    });
+  }
+  // 引擎控制条（顶栏）：启动/重启/停止/ComfyUI 更新 → launcher sidecar
+  engineCtl = installEngineControls(shell) || engineCtl;
   // v0.33.0：视频剪辑板块（插帧放大之后）
   editCtl = installEditPanel({ shell }) || editCtl;
   return shell;
+}
+
+// ── 引擎控制条（顶栏）：启动 / 重启 / 停止 / ComfyUI 更新 ─────────────────────
+// 走 launcher 的 sidecar 服务（127.0.0.1:47657，见 launcher/xiaoneng_director.py EngineSidecar）。
+// sidecar 不可达时（例如直接从 ComfyUI web 打开页面）按钮整体置灰并提示。
+const XND_SIDECAR_URL = "http://127.0.0.1:47657";
+function installEngineControls(shell) {
+  const bar = shell.querySelector('[data-role="engine-bar"]');
+  if (!bar) return null;
+  const btns = {};
+  for (const name of ["start", "restart", "stop", "update"]) {
+    btns[name] = bar.querySelector(`[data-action="eng-${name}"]`);
+  }
+  let pending = false;
+  let pendingOp = null; // v0.45.2：{op:"start"|"restart"|"stop"|"update", since} 操作进行中状态
+  let runSeen = 0;       // v0.45.2：首次观察到「进程在跑但 api 未连上」的时刻（区分页面加载竞态与真实启动过程）
+  // v0.44.17 防呆：按引擎真实状态置灰按钮 —— 运行中只有「重启/停止/更新」可点，
+  // 已停止只有「启动/更新」可点，更新中或指令执行期间全部置灰。
+  let sidecarOk = true;   // sidecar 是否可达
+  let lastStatus = null;  // 最近一次 /status：{running, manualStop, updating, …}
+  // v0.44.18：sidecar 上报的 updates:{director, comfy}（落后远端提交数）。
+  // 任一 >0 → 「更新」按钮点亮并在右侧提示可更新项目；否则保持置灰。
+  let lastUpdates = null;
+  const updHint = bar.querySelector('[data-role="upd-hint"]');
+  const updateAvailable = () => {
+    const u = lastUpdates || {};
+    return u.director > 0 || u.comfy > 0;
+  };
+  const paintUpdateState = () => {
+    const u = lastUpdates || {};
+    const items = [];
+    if (u.director > 0) items.push(t("导演台", "Director"));
+    if (u.comfy > 0) items.push("ComfyUI");
+    const has = items.length > 0;
+    if (btns.update) btns.update.classList.toggle("available", has);
+    if (updHint) {
+      updHint.textContent = has ? t("可更新：", "Update: ") + items.join(" · ") : "";
+      const parts = [];
+      if (u.director > 0) parts.push(t("导演台插件", "Director") + " " + u.director);
+      if (u.comfy > 0) parts.push("ComfyUI " + u.comfy);
+      updHint.title = parts.length ? t("落后远端提交数：", "commits behind: ") + parts.join(" / ") : "";
+    }
+  };
+  // v0.45.0：底部断开横幅已移除，顶栏指示灯成为唯一连接信号。
+  // v0.45.2：统一状态机 —— 指示灯与启停按钮共用同一套判据（sidecar 真实状态 +
+  // api 连接状态），消除「灯说已连接、按钮说已停止」之类的不同步。
+  const connEl = shell.querySelector('[data-role="conn"]');
+  const connOn = () => !!(connEl && connEl.classList.contains("on"));
+  const paintConnState = () => {
+    if (!connEl) return;
+    const span = connEl.querySelector("span");
+    const setText = (s) => { if (span) span.textContent = s; };
+    if (!lastStatus) return; // sidecar 不可达：纯 api 驱动（bindStatus 维护 on/off）
+    if (lastStatus.manualStop && lastStatus.running === false) {
+      connEl.classList.remove("on", "busy");
+      setText(t("引擎已手动停止 · 点「启动」恢复", "Engine stopped manually · press Start"));
+    } else if (lastStatus.updating) {
+      connEl.classList.add("busy");
+      connEl.classList.remove("on");
+      setText(t("引擎更新中…", "Updating engine…"));
+    } else if (pendingOp && pendingOp.op === "stop") {
+      connEl.classList.add("busy");
+      connEl.classList.remove("on");
+      setText(t("正在停止引擎…", "Stopping engine…"));
+    } else if (lastStatus.running || connOn()) {
+      if (connOn()) {
+        connEl.classList.add("on");
+        connEl.classList.remove("busy");
+        setText(t("引擎已连接", "Engine connected"));
+        runSeen = 0;
+      } else {
+        // 进程已拉起但尚未就绪服务：显示「启动中」而非误导性的「已断开」
+        if (!runSeen) runSeen = Date.now();
+        const opActive = pendingOp && (pendingOp.op === "start" || pendingOp.op === "restart");
+        if (!opActive && Date.now() - runSeen < 3000) return; // 页面刚加载的竞态窗口：先不抢文字，交给 bindStatus
+        connEl.classList.add("busy");
+        connEl.classList.remove("on");
+        setText(t("引擎启动中，请稍候…", "Engine starting…"));
+      }
+    } else {
+      connEl.classList.remove("on", "busy");
+      setText(t("引擎未运行 · 点「启动」开始", "Engine not running · press Start"));
+      runSeen = 0;
+    }
+  };
+  const clearPendingOp = () => {
+    if (!pendingOp) return;
+    pendingOp = null;
+    applyButtonStates();
+  };
+  const applyButtonStates = () => {
+    const effRunning = lastStatus ? (lastStatus.running || connOn()) : connOn();
+    for (const [name, b] of Object.entries(btns)) {
+      if (!b) continue;
+      const isOp = !!pendingOp && pendingOp.op === name;
+      let dis;
+      if (isOp) dis = false;                        // 操作进行中的按钮保持可点并闪烁
+      else if (pending || !sidecarOk) dis = true;   // 指令在途 / sidecar 不可达：全部置灰
+      else if (!lastStatus) dis = true;
+      else if (lastStatus.updating) dis = true;
+      else if (name === "update") dis = !updateAvailable();
+      else if (effRunning) dis = name === "start";
+      else dis = name === "restart" || name === "stop";
+      b.disabled = dis;
+      b.classList.toggle("xnd-op-busy", isOp);
+    }
+  };
+  const refreshStatus = async () => {
+    try {
+      const res = await fetch(`${XND_SIDECAR_URL}/status`, { cache: "no-store" });
+      const data = await res.json();
+      lastStatus = data;
+      lastUpdates = data.updates || null;
+      sidecarOk = true;
+      paintUpdateState();
+      paintConnState();
+      // v0.45.2：操作完成 / 超时兜底检测 —— 停止以 sidecar 确认为准；
+      // 启动/重启/更新另有 api status 事件即时结束闪烁，这里只兜底。
+      if (pendingOp) {
+        const limit = pendingOp.op === "stop" ? 60000 : 300000;
+        if (pendingOp.op === "stop" && data.running === false && data.manualStop === true) clearPendingOp();
+        else if (Date.now() - pendingOp.since > limit) clearPendingOp();
+      }
+    } catch (_) {
+      sidecarOk = false;
+      lastStatus = null;
+      lastUpdates = null;
+      paintUpdateState();
+      for (const b of Object.values(btns)) {
+        if (b) b.title = t("引擎控制服务未启动：请通过桌面图标「小能导演台」启动本页面", "Engine control service not running: open this page via the desktop icon");
+      }
+    }
+    applyButtonStates();
+  };
+  const setPending = (v) => {
+    pending = v;
+    applyButtonStates();
+  };
+  const flash = (btn, text) => {
+    if (!btn) return;
+    const old = btn.textContent;
+    btn.textContent = text;
+    setTimeout(() => { btn.textContent = old; }, 1400);
+  };
+  const post = async (path) => {
+    const res = await fetch(`${XND_SIDECAR_URL}/${path}`, { method: "POST" });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data || data.ok === false) throw new Error((data && data.message) || `HTTP ${res.status}`);
+    return data;
+  };
+  const act = async (name) => {
+    if (pending) return;
+    if (pendingOp && pendingOp.op === name) return; // 同一操作已在进行中
+    pendingOp = { op: name, since: Date.now() };    // v0.45.2：进入工作状态，按钮开始闪烁
+    applyButtonStates();
+    setPending(true);
+    try {
+      await post(name);
+      void refreshStatus(); // v0.44.17：指令落地后立即刷新按钮状态（不等 4s 轮询）
+      if (name === "update") await pollUpdate(); // v0.44.18：更新是长任务，轮询到结束再展示结果
+      else flash(btns[name], name === "stop" ? t("已停止", "Stopped") : t("✓", "✓"));
+    } catch (err) {
+      clearPendingOp();
+      xndShowError(t("引擎控制失败：", "Engine control failed: ") + err.message);
+    } finally {
+      setTimeout(() => setPending(false), name === "update" ? 0 : 900);
+    }
+  };
+  // v0.44.18：更新期间（git pull + 引擎重启）每 5 秒查一次 /status，结束后弹出结果并立即重探更新数。
+  const pollUpdate = async () => {
+    for (let i = 0; i < 240; i += 1) {
+      await new Promise((r) => setTimeout(r, 5000));
+      let st = null;
+      try {
+        const res = await fetch(`${XND_SIDECAR_URL}/status`, { cache: "no-store" });
+        st = await res.json();
+      } catch { /* sidecar 短暂不可达，继续等 */ }
+      if (!st) continue;
+      lastStatus = st;
+      lastUpdates = st.updates || lastUpdates;
+      paintUpdateState();
+      applyButtonStates();
+      if (!st.updating) {
+        clearPendingOp();
+        if (st.updateMessage) xndShowError(st.updateMessage);
+        break;
+      }
+    }
+  };
+  // v0.46.1：点「更新」先弹窗展示两个仓库的更新内容（提交清单），
+  // 「确认更新」才真正执行 git pull + 重启；「关闭」只关弹窗、不更新。
+  let updDialog = null;
+  const closeUpdateDialog = () => {
+    if (updDialog && updDialog.parentNode) updDialog.parentNode.removeChild(updDialog);
+    updDialog = null;
+  };
+  const openUpdateDialog = async () => {
+    if (updDialog) return;
+    if (pending || !sidecarOk || (lastStatus && lastStatus.updating)) return;
+    const overlay = document.createElement("div");
+    overlay.style.cssText = "position:fixed;inset:0;z-index:4200;display:flex;align-items:center;justify-content:center;background:rgba(8,12,20,.55);";
+    const dlg = document.createElement("div");
+    dlg.style.cssText = "width:min(760px,92vw);max-height:76vh;display:flex;flex-direction:column;border:1px solid var(--xl2,#2a3550);border-radius:12px;background:var(--xb2,#141a2a);color:var(--xt,#e8ecf5);box-shadow:0 18px 50px rgba(0,0,0,.5);overflow:hidden;font-size:12px;";
+    const head = document.createElement("div");
+    head.style.cssText = "flex:none;display:flex;align-items:center;gap:8px;padding:10px 14px;border-bottom:1px solid var(--xl,#222b42);";
+    const title = document.createElement("b");
+    title.textContent = t("更新内容", "What's new");
+    title.style.cssText = "font-size:13px;color:var(--xnd-cyan,#59d0c8);";
+    const spacer = document.createElement("span");
+    spacer.style.cssText = "flex:1 1 0;";
+    head.append(title, spacer);
+    const body = document.createElement("div");
+    body.style.cssText = "flex:1 1 0;min-height:0;overflow:auto;padding:10px 14px;display:flex;flex-direction:column;gap:10px;";
+    const loading = document.createElement("div");
+    loading.style.cssText = "color:var(--xm,#8b96ad);";
+    loading.textContent = t("正在读取更新内容…", "Loading changelog…");
+    body.appendChild(loading);
+    const foot = document.createElement("div");
+    foot.style.cssText = "flex:none;display:flex;justify-content:flex-end;gap:8px;padding:10px 14px;border-top:1px solid var(--xl,#222b42);";
+    const btnClose = document.createElement("button");
+    btnClose.type = "button";
+    btnClose.textContent = t("关闭", "Close");
+    btnClose.style.cssText = "height:28px;padding:0 14px;border-radius:7px;border:1px solid var(--xl2,#2a3550);background:transparent;color:var(--xt,#e8ecf5);cursor:pointer;font:inherit;";
+    const btnGo = document.createElement("button");
+    btnGo.type = "button";
+    btnGo.disabled = true;
+    btnGo.textContent = t("确认更新", "Update now");
+    btnGo.style.cssText = "height:28px;padding:0 14px;border-radius:7px;border:1px solid #2f6f6a;background:#173f3c;color:#7fe7dd;cursor:pointer;font:inherit;";
+    foot.append(btnClose, btnGo);
+    dlg.append(head, body, foot);
+    overlay.appendChild(dlg);
+    shell.appendChild(overlay);
+    updDialog = overlay;
+    btnClose.addEventListener("click", closeUpdateDialog);
+    overlay.addEventListener("click", (ev) => { if (ev.target === overlay) closeUpdateDialog(); });
+    let data = null;
+    try {
+      const res = await fetch(`${XND_SIDECAR_URL}/changelog`, { cache: "no-store" });
+      data = await res.json();
+    } catch (_) { /* 读取失败时仍允许直接确认更新 */ }
+    if (!updDialog) return; // 加载期间已被关闭
+    const sec = (label, list) => {
+      const wrap = document.createElement("div");
+      const h = document.createElement("div");
+      h.style.cssText = "font-weight:600;color:var(--xm,#8b96ad);margin-bottom:4px;";
+      h.textContent = label + (list.length ? ` (${list.length})` : "");
+      wrap.appendChild(h);
+      if (!list.length) {
+        const e = document.createElement("div");
+        e.style.cssText = "color:var(--xm,#8b96ad);padding:2px 0 6px;";
+        e.textContent = t("无新提交", "No new commits");
+        wrap.appendChild(e);
+      } else {
+        for (const line of list) {
+          const row = document.createElement("div");
+          row.style.cssText = "padding:3px 0;border-bottom:1px dashed var(--xl,#222b42);word-break:break-all;";
+          row.textContent = line;
+          wrap.appendChild(row);
+        }
+      }
+      return wrap;
+    };
+    if (!data || data.ok === false) {
+      body.innerHTML = "";
+      const err = document.createElement("div");
+      err.style.cssText = "color:#ff9aa5;";
+      err.textContent = t("读取更新内容失败，仍可直接确认更新。", "Failed to load the changelog; you can still confirm the update.");
+      body.appendChild(err);
+    } else {
+      body.innerHTML = "";
+      body.appendChild(sec(t("导演台插件", "Director plugin"), data.director || []));
+      body.appendChild(sec("ComfyUI", data.comfy || []));
+    }
+    btnGo.disabled = false;
+    btnGo.addEventListener("click", () => {
+      closeUpdateDialog();
+      void act("update");
+    });
+  };
+  for (const [name, btn] of Object.entries(btns)) {
+    if (!btn) continue;
+    btn.addEventListener("click", () => {
+      if (name === "update") void openUpdateDialog();
+      else void act(name);
+    });
+  }
+  // v0.45.2：引擎就绪（api status 事件且指示灯已点亮）即结束启动/重启/更新的闪烁；
+  // 断开瞬间按 sidecar 真实状态立即重绘指示灯，避免「启动中」窗口被误标为「断开」。
+  api.addEventListener("status", () => { if (pendingOp && connOn()) clearPendingOp(); });
+  api.addEventListener("disconnected", () => setTimeout(paintConnState, 60));
+  // v0.44.17：初始探测 + 每 4 秒轮询 /status，按引擎状态实时置灰/恢复按钮。
+  void refreshStatus();
+  setInterval(refreshStatus, 4000);
+  return { bar };
 }
 
 /** 图像 / 声音 / 插帧模块的控制接口（由 installGenerationModes 提供） */
@@ -743,6 +1077,8 @@ let generationCtl = null;
 let projectCtl = null;
 /** 视频剪辑模块控制接口（由 installEditPanel 提供，v0.33.0） */
 let editCtl = null;
+/** 引擎控制条接口（由 installEngineControls 提供） */
+let engineCtl = null;
 
 const XND_QUEUE = { running: 0, pending: 0, busy: false, closing: false };
 
@@ -2309,14 +2645,20 @@ function xndViewURL(relative) {
 
 function xndMentionAssets(ui) {
   const state = ui?.state || {};
+  // v0.44.21：导入导演包/看板导出的素材带 globalIndex（投喂原文的全局资产号），
+  // @ 菜单与占位符令牌沿用它，提示词与投喂原文同号；手传素材没有 globalIndex 时按旧位置序。
+  const globalNo = (a) => { const n = Number(a?.globalIndex); return Number.isInteger(n) && n > 0 ? n : 0; };
   let audioOrdinal = 0;
   const audioOrdinals = (state.audios || []).map((a) => (a.audioMode === "locked" ? null : ++audioOrdinal));
-  const pics = (state.images || []).map((a, i) => ({
-    token: `<Picture ${i + 1}>`, kind: "image", name: a.name || `Picture ${i + 1}`, thumb: xndViewURL(a.file),
-  }));
-  const auds = (state.audios || []).map((a, i) => (audioOrdinals[i] == null ? null : ({
-    token: `<Audio ${audioOrdinals[i]}>`, kind: "audio", name: a.name || `Audio ${audioOrdinals[i]}`, thumb: "",
-  }))).filter(Boolean);
+  const pics = (state.images || []).map((a, i) => {
+    const n = globalNo(a) || i + 1;
+    return { token: `<Picture ${n}>`, kind: "image", name: a.name || `Picture ${n}`, thumb: xndViewURL(a.file) };
+  });
+  const auds = (state.audios || []).map((a, i) => {
+    if (audioOrdinals[i] == null) return null;
+    const n = globalNo(a) || audioOrdinals[i];
+    return { token: `<Audio ${n}>`, kind: "audio", name: a.name || `Audio ${n}`, thumb: "" };
+  }).filter(Boolean);
   return { pics, auds, byToken: new Map([...pics, ...auds].map((item) => [item.token.toLowerCase(), item])) };
 }
 
@@ -2578,6 +2920,10 @@ const XND_LOG = {
   lastStageAt: 0,
   lastStageLabel: "",
   stageTotals: Object.create(null),
+  // v0.46.2：日志改由 /stage-events 轮询单通道驱动，stageSeq 用于按单调序号
+  // 去重；stageFinishTs 记录重放时最近一次 finish 的事件时间（秒）。
+  stageSeq: -1,
+  stageFinishTs: null,
   lastVideoKey: "",
   lines: [],
   finishTime: null,
@@ -2642,9 +2988,10 @@ function xndLogRestore() {
   xndLogRenderTotals(XND_LOG.finishTime, XND_LOG.totalText);
 }
 
-function xndLogFinishStage() {
+function xndLogFinishStage(nowMs) {
   if (XND_LOG.lastStageKey && XND_LOG.lastStageAt) {
-    const elapsed = Date.now() - XND_LOG.lastStageAt;
+    const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const elapsed = Math.max(0, now - XND_LOG.lastStageAt);
     const label = XND_LOG.lastStageLabel || XND_LOG.lastStageKey;
     XND_LOG.stageTotals[label] = (XND_LOG.stageTotals[label] || 0) + elapsed;
     xndLogAppend("阶段耗时", label, "done", xndDur(elapsed));
@@ -2733,25 +3080,107 @@ function installRunLog() {
       xndLogRenderTotals(null, null);
       xndLogAppend("开始", t("任务开始执行", "Generation started"), "done");
     });
-    api.addEventListener("minimax_h3_timeline_progress", (event) => {
-      const d = event?.detail;
+    // v0.46.2：生成日志改由 /stage-events 轮询单一通道驱动（不再订阅
+    // minimax_h3_timeline_progress WS，避免与轮询双通道重复渲染）。
+    // 此前只靠 WS：页面没开着或 WS 断链时日志永远停在旧状态，localStorage
+    // 还会把「半截残片」当永久记录（用户看到只生成 1/3 段、没有生成时间）。
+    // 日志相关的每类载荷（push_stage / SegmentProgress / info）本就同时写入
+    // stage_state 事件环并带单调 seq + ts，按 seq 去重即可：开屏重放环内
+    // 历史（按 ts 精确还原阶段耗时），此后每 2 秒拉差量补漏。
+    const xndStageApply = (d) => {
       if (!d || typeof d !== "object") return;
+      const seq = Number(d.seq);
+      if (!Number.isFinite(seq) || seq <= XND_LOG.stageSeq) return;
+      XND_LOG.stageSeq = seq;
+      const ts = Number(d.ts);
+      const atMs = Number.isFinite(ts) && ts > 0 ? ts * 1000 : Date.now();
       const label = String(d.stage_label || d.stage || d.phase || "阶段");
       const seg = d.segment ? `第 ${d.segment}/${d.segment_total || "?"} 段 · ` : "";
       const key = `${d.segment || 0}/${d.segment_total || 0}/${d.stage || d.phase || ""}`;
-      if (d.phase === "stage" || d.stage) {
+      // 注意：finish 载荷同时带 stage="done"（后端补齐的字段），必须先判完成，
+      // 否则会被 stage 分支抢先吃掉，完成时间/总耗时永远写不上。
+      if (d.phase === "done" || d.phase === "finish" || d.stage === "done") {
+        xndLogFinishStage(atMs);
+        XND_LOG.stageFinishTs = Number.isFinite(ts) && ts > 0 ? ts : null;
+        xndLogAppend("完成", seg + label, "done");
+      } else if (d.phase === "stage" || d.stage) {
         if (key !== XND_LOG.lastStageKey) {
-          xndLogFinishStage();
+          xndLogFinishStage(atMs);
           XND_LOG.lastStageKey = key;
-          XND_LOG.lastStageAt = Date.now();
+          XND_LOG.lastStageAt = atMs;
           XND_LOG.lastStageLabel = seg + label;
           xndLogAppend("阶段", XND_LOG.lastStageLabel + (d.engine ? `（${d.engine}）` : ""));
         }
-      } else if (d.phase === "done" || d.phase === "finish") {
-        xndLogFinishStage();
-        xndLogAppend("完成", seg + label, "done");
       }
-    });
+    };
+    let xndPollStarted = false;
+    const xndStartPoll = () => {
+      if (xndPollStarted) return;
+      xndPollStarted = true;
+      setInterval(async () => {
+        try {
+          const r = await fetch("/xiaoneng-director/stage-events?after=" + XND_LOG.stageSeq, { cache: "no-store" });
+          if (!r.ok) return;
+          const j = await r.json();
+          const evs = Array.isArray(j && j.events) ? j.events : [];
+          for (const ev of evs) xndStageApply(ev);
+        } catch (_) { /* 端点缺失或网络抖动：下一轮继续 */ }
+      }, 2000);
+    };
+    (async () => {
+      // 开屏重放：把环内最近事件按顺序重演一遍（端点单次最多 120 条，分页拉完）。
+      let after = -1;
+      const collected = [];
+      for (let i = 0; i < 10; i += 1) {
+        let evs = [];
+        try {
+          const r = await fetch("/xiaoneng-director/stage-events?after=" + after, { cache: "no-store" });
+          if (!r.ok) return xndStartPoll();
+          evs = (await r.json()).events || [];
+        } catch (_) { return xndStartPoll(); }
+        if (!evs.length) break;
+        collected.push(...evs);
+        after = Number(evs[evs.length - 1] && evs[evs.length - 1].seq) || after;
+        if (evs.length < 120) break;
+      }
+      const hasStage = collected.some((e) => e && (e.phase === "stage" || e.stage || e.phase === "finish" || e.phase === "done"));
+      if (hasStage) {
+        // 环里有真实阶段事件 → 以环为准重建日志（取代 localStorage 残片）。
+        const body = document.querySelector('[data-role="log-body"]');
+        if (body) body.innerHTML = "";
+        XND_LOG.lines = [];
+        XND_LOG.stageTotals = Object.create(null);
+        XND_LOG.summary = "";
+        XND_LOG.finishTime = null;
+        XND_LOG.totalText = null;
+        XND_LOG.lastStageKey = "";
+        XND_LOG.lastStageAt = 0;
+        XND_LOG.stageSeq = -1;
+        XND_LOG.stageFinishTs = null;
+        let firstTs = null;
+        let prevTs = null;
+        for (const ev of collected) {
+          const ts = Number(ev && ev.ts);
+          if (Number.isFinite(ts) && ts > 0) {
+            if (prevTs != null && ts - prevTs > 90) {
+              // 断档超过 90 秒视为新一轮任务：结掉上一阶段并加分隔线。
+              xndLogFinishStage(ts * 1000);
+              XND_LOG.lastStageKey = "";
+              xndLogAppend("分隔", "──────── 新一轮任务 ────────");
+            }
+            if (firstTs == null) firstTs = ts;
+            prevTs = ts;
+          }
+          xndStageApply(ev);
+        }
+        if (XND_LOG.stageFinishTs != null && firstTs != null) {
+          xndLogRenderTotals(xndClock(new Date(XND_LOG.stageFinishTs * 1000)), Math.max(0, (XND_LOG.stageFinishTs - firstTs) * 1000));
+        } else {
+          xndLogRenderTotals(null, null);
+        }
+      }
+      xndStartPoll();
+    })();
     api.addEventListener("execution_error", (event) => {
       xndLogFinishStage();
       const message = event?.detail?.exception_message || event?.detail?.message || "执行出错";
@@ -2782,6 +3211,16 @@ function installRunLog() {
   }
 }
 
+// v0.44.27：只有导演台成片节点的视频输出才当作「成片」自动送入素材视频栏；
+// 插帧放大自己的输出不得被当成成片回灌（否则会和生成结果栏串栏）。
+const XND_FINAL_VIDEO_NODE_TYPES = ["MiniMaxH3TimelinePlanner", "MiniMaxH3TimelineDirector", "MiniMaxH3DirectorSaveVideo"];
+
+function xndHistoryPromptTypes(item) {
+  const promptRaw = item?.prompt;
+  const prompt = Array.isArray(promptRaw) ? (promptRaw[2] || {}) : (promptRaw || {});
+  return Object.values(prompt || {}).map((n) => n?.class_type).filter(Boolean);
+}
+
 async function xndLatestHistoryVideo() {
   try {
     // 取足够多的历史：成片可能在几十条之前（ComfyUI 默认只保留最近若干条）
@@ -2794,6 +3233,7 @@ async function xndLatestHistoryVideo() {
       return tb - ta;
     });
     for (const [promptId, item] of items) {
+      if (!xndHistoryPromptTypes(item).some((type) => XND_FINAL_VIDEO_NODE_TYPES.includes(type))) continue;
       for (const outputs of Object.values(item?.outputs || {})) {
         for (const field of ["gifs", "images", "video", "videos"]) {
           const list = outputs?.[field];
@@ -2841,7 +3281,18 @@ function xndRecalledFinalVideo() {
 /** 后端扫盘：输出目录里最新的视频（跨重启可用） */
 async function xndLatestOutputVideo() {
   try {
-    const resp = await fetch("/minimax_h3_timeline/latest_video", { cache: "no-store" });
+    // 排除已登记的插帧放大产物，优先取已登记的导演台成片，避免重启后扫盘串栏
+    const readKeys = (key) => {
+      try { return (JSON.parse(localStorage.getItem(key) || "[]") || []).filter((s) => typeof s === "string"); }
+      catch (_) { return []; }
+    };
+    const params = new URLSearchParams();
+    const exclude = readKeys("xnd.gen.enhanceOutputs.v1");
+    const prefer = readKeys("xnd.gen.finalVideos.v1");
+    if (exclude.length) params.set("exclude", exclude.join(","));
+    if (prefer.length) params.set("prefer", prefer.join(","));
+    const qs = params.toString();
+    const resp = await fetch("/minimax_h3_timeline/latest_video" + (qs ? "?" + qs : ""), { cache: "no-store" });
     if (!resp.ok) return null;
     const data = await resp.json();
     if (!data || !data.filename) return null;
@@ -2945,10 +3396,10 @@ function installFinalVideoAutoLoad(ui) {
 }
 
 /**
- * 百万像素控件：禁止手动输入，改为只允许下拉选择 0.4–1.0（步进 0.1）。
+ * 百万像素控件：禁止手动输入，改为下拉选择 H3 官方 14 档（与故事看板 #mpSel 同源）。
  * 保留 data-field="megapixels"，原版 root 的 input 事件委托与状态联动照常生效。
  */
-const XND_MP_CHOICES = ["0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "1"];
+const XND_MP_CHOICES = ["0.2", "0.3", "0.4", "0.5", "0.6", "0.7", "0.8", "0.9", "0.98", "1", "1.2", "1.5", "1.8", "2"];
 
 function replaceMegapixelsWithSelect(ui) {
   const root = ui?.root;
@@ -2964,11 +3415,11 @@ function replaceMegapixelsWithSelect(ui) {
     select = document.createElement("select");
     select.dataset.field = "megapixels";
     select.className = input.className || "";
-    select.title = t("像素总量预算（0.4–1.0 MP，仅可选择）", "Pixel budget (0.4–1.0 MP, select only)");
+    select.title = t("像素总量预算（H3 官方 0.2–2.0 MP 共 14 档，仅可选择）", "Pixel budget (H3 official 0.2–2.0 MP, 14 presets)");
     for (const v of XND_MP_CHOICES) {
       const opt = document.createElement("option");
       opt.value = v;
-      opt.textContent = v === "1" ? "1.0" : v;
+      opt.textContent = v === "1" ? "1.0" : (v === "2" ? "2.0" : v);
       select.appendChild(opt);
     }
     const cur = Number(input.value);
@@ -2976,7 +3427,7 @@ function replaceMegapixelsWithSelect(ui) {
     select.value = snapped;
     input.replaceWith(select);
 
-    // 旧工作流数值超出 0.4–1.0 时，规整内部状态并重算 W/H
+    // 旧工作流数值超出 H3 官方 14 档时，规整内部状态并重算 W/H
     if (Math.abs(cur - Number(snapped)) > 1e-6 && ui.state?.resolution) {
       ui.state.resolution.megapixels = Number(snapped);
       if (isCustom(ui.state.resolution.aspectRatio)) ui.syncResolutionInputs?.();
@@ -3188,6 +3639,7 @@ app.registerExtension({
     buildShell();
     const boot = () => {
       if (!app.graph) { setTimeout(boot, 200); return; }
+      fillBlankPlannerModels();
       for (const delay of [0, 300, 1000, 2500]) setTimeout(watchTick, delay);
       setTimeout(watchLoop, 3000);
       // v0.44.16：独立模式不再干等用户手动打开工作流 —— 浏览器新配置里
@@ -3205,7 +3657,10 @@ app.registerExtension({
               if (!wf || !app.graph) return;
               const still = (app.graph.nodes || []).some((n) =>
                 /TimelinePlanner|TimelineDirector/.test(String(n && n.type || "")));
-              if (!still) app.loadGraphData(wf);
+              if (!still) {
+                app.loadGraphData(wf);
+                setTimeout(fillBlankPlannerModels, 300);
+              }
             })
             .catch(() => {});
         } catch (_) { /* 自动载入失败不影响手动打开工作流 */ }
@@ -3215,15 +3670,50 @@ app.registerExtension({
   },
 });
 
+let __xndModelDefaultsPromise = null;
+/** 修复已保存工作流里空模型下拉：ComfyUI 会在提交时校验失败，表现为「点运行没反应」。 */
+async function fillBlankPlannerModels() {
+  try {
+    const graph = app.graph;
+    const node = (graph?.nodes || []).find((n) => n?.type === "MiniMaxH3TimelinePlanner");
+    if (!node || !(node.widgets || []).length) return;
+    const keys = ["unet_name", "clip_name", "video_vae_name", "audio_vae_name"];
+    const blanks = (node.widgets || []).filter((w) => keys.includes(w?.name) && (w.value === "" || w.value == null));
+    if (!blanks.length) return;
+    if (!__xndModelDefaultsPromise) {
+      __xndModelDefaultsPromise = fetch("/object_info/MiniMaxH3TimelinePlanner", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((o) => o?.MiniMaxH3TimelinePlanner?.input?.required || {});
+    }
+    const req = await __xndModelDefaultsPromise;
+    let changed = false;
+    for (const w of blanks) {
+      const def = req[w.name]?.[1]?.default;
+      if (def) { w.value = def; w.callback?.(def); changed = true; }
+    }
+    if (!changed) return;
+    node.setDirtyCanvas?.(true, true);
+  } catch (_) { /* 自动补齐失败不阻断加载 */ }
+}
+
 function watchTick() {
+  fillBlankPlannerModels();
   const node = ensureDirectorNode();
   const ui = node?.__m3td;
   if (ui?.root) mount(ui);
 }
 
 window.__xiaonengDirector = {
-  enter: () => { try { sessionStorage.setItem("xnd.standalone", "1"); } catch (_) {} location.reload(); },
-  exit: () => { try { sessionStorage.removeItem("xnd.standalone"); } catch (_) {} location.href = "/"; },
+  enter: () => { try { sessionStorage.setItem("xnd.standalone", "1"); } catch (_) {} location.href = "/?xiaoneng_director=1"; },
+  // embed=1（父页 iframe 覆盖层）时退出改为通知父页隐藏覆盖层：不导航 → 不触发 beforeunload。
+  exit: () => {
+    try { sessionStorage.removeItem("xnd.standalone"); } catch (_) {}
+    if (new URLSearchParams(location.search).get("embed") === "1") {
+      try { parent.postMessage({ type: "xnd-exit" }, "*"); } catch (_) {}
+      return;
+    }
+    location.href = "/";
+  },
   getNodeSettings: () => {
     const node = findDirectorNode();
     if (!node) return null;

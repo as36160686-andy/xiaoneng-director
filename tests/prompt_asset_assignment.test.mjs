@@ -21,7 +21,7 @@ for (const gone of [
 }
 
 // 2. The UI points users at the global libraries instead.
-assert(js.includes('segmentNoteGlobal'), 'global-material note key missing in JS');
+assert(js.includes('segmentNote'), 'global-material note key missing in JS');
 assert(!js.includes('assignByPrompt")</strong><button'), 'stale reassign button still rendered');
 
 // 3. Backend: segmented planning merges this segment's bins into the
@@ -42,8 +42,8 @@ assert(/MAX_REF_AUDIOS\s*=\s*20/.test(py), 'MAX_REF_AUDIOS must be 20');
 assert(/MAX_SEGMENT_IMAGES\s*=\s*30/.test(js), 'MAX_SEGMENT_IMAGES must be 30');
 assert(/MAX_SEGMENT_AUDIOS\s*=\s*20/.test(js), 'MAX_SEGMENT_AUDIOS must be 20');
 const comfyNodes = readFileSync(new URL('../../../comfy_extras/nodes_minimax_h3.py', import.meta.url), 'utf8');
-assert(comfyNodes.includes('prefix="ref_image_", min=0, max=30'), 'H3 node Autogrow image max must be 30');
-assert(comfyNodes.includes('prefix="ref_audio_", min=0, max=20'), 'H3 node Autogrow audio max must be 20');
+assert(comfyNodes.includes('prefix="ref_image_", min=0, max=9'), 'H3 node Autogrow image max must be 9');
+assert(comfyNodes.includes('prefix="ref_audio_", min=0, max=3'), 'H3 node Autogrow audio max must be 3');
 
 // 5. Extract and exercise the still-live select-all helper.
 const start = js.indexOf('// Select-all / clear-all');

@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
-"""全量校验器 — 八产物管线（00故事梗概 + 三套资产图 + 音色 + H3，资产图直接参考生视频 V8 Ref2VA）
+"""全量校验器 — 七产物管线（00故事梗概 + 资产图提示词(Qwen 2.1) + 音色 + H3 中文对照 + H3 英文投喂，资产图直接参考生视频 V8 Ref2VA）
 校验：故事梗概锚点 / 开场钩子模式（旁白 / 入戏 / 无，画外旁白可选）/ 导演风格转译 / 逐镜 txt / H3 六段式 / 图号对齐(Sx=x==N) /
       口型 / 表演镜头 / 角色五视图 / 场景镜头视角 / 道具单张 / 无分镜图残留 / 禁用字段 /
-      HTML 八标签同步（t0..t7）。
+      HTML 七标签同步（t0..t6）。
 用法：cd _构建 && python validate.py   退出码 0 = 全部通过
 """
 import io, os, sys, re, json, base64, zipfile
 import data as D
 import film_direction as FD
-from build import (ROOT, h3_prompt, voice_prompt, ref_assets_of,
+from build import (ROOT, h3_prompt, h3_en_prompt, H3_EN_SECTIONS, voice_prompt, ref_assets_of,
                    hook_mode, hook_shots, voice_entries, HOOK_MODES,
                    style_line, shot_style_type, ACTION_WORDS, free_speaker_key,
                    _SCENE_STRONG_DECOR, _SCENE_DECOR_WORDS, _DECOR_TAILS,
@@ -45,6 +45,116 @@ CHAR_TEMPLATE_LINES = [
 # v1.6.53 规则（用户裁定）：人物资产提示词中人物手中不拿道具。
 # 骨架第七句逐字必带；这三类词会诱导图像模型画出「持物/握笔/拿道具」，硬禁。
 HAND_PROP_BANNED = ('手持道具', '手中拿', '手里拿', '握笔', '执笔', '握着笔', '拿着笔', '手持书卷', '手持折扇')
+
+
+def check_h3_en(D, tbl, md_text=None, html_text=None):
+    """06 H3 英文投喂直出门：D.H3_EN 逐字直出 / 06 md 与 HTML t6 同步 / 六段 / <d> 逐字 /
+    占位符全局号 / <d> 外零汉字 / detailed_description 实词≥60 / 禁止骨架与编译字样。
+    """
+    errs = []
+    tag = '06 H3 英文投喂'
+    h3_en = getattr(D, 'H3_EN', None) or {}
+    codes = [s['code'] for s in D.SHOTS]
+    if not isinstance(h3_en, dict):
+        errs.append((tag, 'D.H3_EN 必须是 {镜号code: 六段字典}；请在 skill 生成故事时直接撰写英文投喂正文，不依赖后期编译'))
+        return errs
+    missing = [c for c in codes if c not in h3_en or not isinstance(h3_en[c], dict)]
+    if missing:
+        hint = '（旧项目无 H3_EN，须补写英文投喂正文）' if not h3_en else ''
+        errs.append((tag, f'H3_EN missing for {", ".join(missing)}{hint}: '
+                          '请在 skill 生成故事时直接撰写英文投喂正文，不依赖后期编译'))
+    if md_text is None:
+        fp = os.path.join(ROOT, '06_H3英文投喂.md')
+        md_text = io.open(fp, encoding='utf-8').read() if os.path.exists(fp) else ''
+    if not md_text:
+        errs.append((tag, '06_H3英文投喂.md 缺失或为空'))
+    md_blocks = {m.group(1): m.group(2) for m in re.finditer(
+        r'^##\s+(E\d+-S\d+)\s+·\s+06 H3 英文投喂\s*\n+```text\n(.*?)\n```', md_text, re.S | re.M)}
+    if html_text is None:
+        hp = os.path.join(ROOT, '00_新管线工作台.html')
+        html_text = io.open(hp, encoding='utf-8').read() if os.path.exists(hp) else ''
+    t6_blocks = {}
+    if html_text:
+        pm = re.search(r'const P=(\[.*?\]);\n', html_text, re.S)
+        if not pm:
+            errs.append((tag, 'HTML 找不到 const P，无法核对 t6 英文投喂卡片'))
+        else:
+            try:
+                for x in json.loads(pm.group(1)):
+                    if '06 H3 英文投喂' in x.get('t', ''):
+                        t6_blocks[x['t'].split(' · ')[0]] = x.get('p', '')
+            except Exception as exc:
+                errs.append((tag, f'HTML const P 解析失败 {exc}'))
+    for bad in ('英文骨架', '正在编译', 'LLM 不可用', 'compile-en'):
+        if bad in md_text:
+            errs.append((tag, f'06 md 残留后期编译/骨架字样「{bad}」'))
+        if bad in html_text:
+            errs.append((tag, f'看板残留后期编译/骨架字样「{bad}」'))
+
+    place_re = r'<(Subject|Picture|audio)\s+(\d+)>|[（(]S(\d+)[）)]'
+
+    def _slots(text):
+        out = {'Subject': set(), 'Picture': set(), 'audio': set(), 'S': set()}
+        for m in re.finditer(place_re, text, re.I):
+            kind = m.group(1)
+            if kind:
+                key = 'audio' if kind.lower() == 'audio' else kind.capitalize()
+                out[key].add(int(m.group(2)))
+            else:
+                out['S'].add(int(m.group(3)))
+        return out
+
+    for code in codes:
+        want = None
+        if code in h3_en and isinstance(h3_en[code], dict):
+            sec = h3_en[code]
+            miss_sec = [k for k in H3_EN_SECTIONS if not isinstance(sec.get(k), str) or not sec[k].strip()]
+            if miss_sec:
+                errs.append((code, f'H3_EN 缺段 {", ".join(miss_sec)}：请在 skill 生成故事时直接撰写完整英文投喂正文'))
+            extra_sec = sorted(set(sec) - set(H3_EN_SECTIONS))
+            if extra_sec:
+                errs.append((code, f'H3_EN 含非法段 {extra_sec}：六段固定不可增删'))
+            if not miss_sec:
+                want = h3_en_prompt({'code': code})
+        got_md = md_blocks.get(code)
+        got_t6 = t6_blocks.get(code)
+        if got_md is None:
+            errs.append((code, '06_H3英文投喂.md 缺该镜 ```text 正文块'))
+        elif want is not None and got_md != want:
+            errs.append((code, '06 md 正文与 D.H3_EN 不逐字一致（禁止编译/改写）'))
+        if got_t6 is None:
+            errs.append((code, 'HTML t6 缺该镜英文投喂卡片'))
+        elif want is not None and got_t6 != want:
+            errs.append((code, 'HTML t6 卡片与 D.H3_EN 不逐字一致（禁止编译/改写）'))
+        if got_md is not None and got_t6 is not None and got_md != got_t6:
+            errs.append((code, '06 md 与 HTML t6 不同步'))
+        body = got_md if got_md is not None else (got_t6 or '')
+        if not body:
+            continue
+        keys = re.findall(r'^(subject_definitions|summary|retention_analysis|detailed_description|'
+                          r'overall_soundscape|non_diegetic_music):\s*$', body, re.M)
+        if keys != list(H3_EN_SECTIONS):
+            errs.append((code, f'06 英文投喂六段缺失或顺序错乱：{keys}'))
+        dlgs = re.findall(r'<d>[^<]*</d>', body)
+        cn_dlgs = re.findall(r'<d>[^<]*</d>', tbl.get(code, ''))
+        if dlgs != cn_dlgs:
+            errs.append((code, f'06 <d> 台词未逐字与 05 中文版一致：{dlgs} != {cn_dlgs}'))
+        en_slots, cn_slots = _slots(body), _slots(tbl.get(code, ''))
+        for key in ('Subject', 'Picture', 'audio', 'S'):
+            if en_slots[key] != cn_slots[key]:
+                errs.append((code, f'06 <{key}>/说话人号集合与 05 不一致：'
+                                   f'{sorted(en_slots[key])} != {sorted(cn_slots[key])}'))
+        outside = re.sub(r'<d>[^<]*</d>', '', body)
+        cjk = sorted(set(re.findall(r'[\u3400-\u4dbf\u4e00-\u9fff]', outside)))
+        if cjk:
+            errs.append((code, f'06 <d> 外残留汉字 {"".join(cjk)}'))
+        dd = re.search(r'^detailed_description:\s*\n([\s\S]*?)(?=^overall_soundscape:\s*$)', body, re.M)
+        dd_text = re.sub(r'<d>[^<]*</d>', '', dd.group(1)) if dd else ''
+        words = re.findall(r"[A-Za-z][A-Za-z'-]*", dd_text)
+        if len(words) < 60:
+            errs.append((code, f'06 detailed_description 英文实词 {len(words)} < 60'
+                               '（疑似英文骨架/空壳，须直接撰写英文正文）'))
+    return errs
 
 
 def check():
@@ -146,7 +256,7 @@ def check():
         errs.append(('HOOK_MODE', str(e)))
     hooks = hook_shots()
     narr_shots = [s for s in D.SHOTS if s['speaker'] == 0]
-    _vpath = os.path.join(ROOT, '06_音色参考提示词.md')
+    _vpath = os.path.join(ROOT, '04_音色参考提示词.md')
     _vtext = io.open(_vpath, encoding='utf-8').read() if os.path.exists(_vpath) else ''
     if hm == 'narration':
         if not (2 <= len(hooks) <= 3):
@@ -378,11 +488,16 @@ def check():
             errs.append((s['code'], f'定义号 {defs} != 资产图全局号 {slots}（每镜重排已禁用）'))
         if len(slots) > 9:
             errs.append((s['code'], f'单镜引用资产图 {len(slots)} 张 > H3 上限 9：{slots}'))
+        # v0.44.28：本段是否真的有台词（多 shot 段任一 shot 有 line 即算）。
+        # 无台词段不再声明参考音频（build.py 同步），音频相关门全部按此条件放宽——
+        # 无 <d> 段挂人声参考会激活 H3 语音分支 → 无台词段开口乱说。
+        _seg_has_line = bool(s.get('line')) or any(sh.get('line') for sh in (s.get('_shots') or []))
         for n, line in zip(slots, defs_block.strip().split('\n')):
             if f'（来自 <Picture {n}>）' not in line:
                 errs.append((s['code'], f'定义缺 <Picture {n}>（须为全局资产号）'))
             # <audio N> 是全局号 = 音色资产号+1 = 角色资产号+1（renumber_h3 统一 +1）
-            if D.ASSETS[n]['type'] == '角色' and f'参考音频 <audio {n + 1}>' not in line:
+            if (D.ASSETS[n]['type'] == '角色' and _seg_has_line
+                    and f'参考音频 <audio {n + 1}>' not in line):
                 errs.append((s['code'], f'角色定义缺参考音频调用 <audio {n + 1}>（音色不写文字，靠参考音频）'))
         ret_block = t.split('retention_analysis:')[1].split('detailed_description:')[0]
         rets = re.findall(r'<Subject (\d+)>（出现于', ret_block)
@@ -392,21 +507,23 @@ def check():
             errs.append((s['code'], 'retention 缺 fully_preserved'))
         # ★v1.6.57 音频关系行门（官方 ref-en §4.2）：本镜实际启用的每个参考音频
         #   须在 retention 用音频枚举单独一行；本 skill 一律 reference（仅作声音参考）。
-        _want_audio = {n + 1 for n in slots if D.ASSETS[n].get('type') == '角色'}
         _vd = getattr(D, 'VOICE_DESC', {})
-        _fk = free_speaker_key()
-        # v1.6.60：多 shot 段每个说话人各挂各自参考音频，期望值覆盖段内所有
-        # 有台词的 shot 的说话人（段级 speaker 仅首镜，不足以覆盖）。
-        _speakers = [s['speaker']]
-        for _sh in (s.get('_shots') or []):
-            if _sh.get('speaker') is not None:
-                _speakers.append(_sh.get('speaker'))
-        for _spk in _speakers:
-            _cand = (_spk if _spk in _vd else
-                     _fk if (s.get('line') or any(_sh.get('line') for _sh in (s.get('_shots') or []))) and _fk is not None
-                     else next((c for c in (s.get('chars') or []) if c in _vd), None))
-            if _cand is not None:
-                _want_audio.add(_cand + 1)
+        _want_audio = set()
+        if _seg_has_line:
+            _want_audio = {n + 1 for n in slots if D.ASSETS[n].get('type') == '角色'}
+            _fk = free_speaker_key()
+            # v1.6.60：多 shot 段每个说话人各挂各自参考音频，期望值覆盖段内所有
+            # 有台词的 shot 的说话人（段级 speaker 仅首镜，不足以覆盖）。
+            _speakers = [s['speaker']]
+            for _sh in (s.get('_shots') or []):
+                if _sh.get('speaker') is not None:
+                    _speakers.append(_sh.get('speaker'))
+            for _spk in _speakers:
+                _cand = (_spk if _spk in _vd else
+                         _fk if _fk is not None
+                         else next((c for c in (s.get('chars') or []) if c in _vd), None))
+                if _cand is not None:
+                    _want_audio.add(_cand + 1)
         _got_audio_ret = {int(x) for x in re.findall(r'<audio (\d+)>（出现于', ret_block)}
         if _got_audio_ret != _want_audio:
             errs.append((s['code'], f'retention 音频行 {sorted(_got_audio_ret)} != 本镜启用音频 {sorted(_want_audio)}'
@@ -463,7 +580,8 @@ def check():
             # 根因：H3 语音分支把 <d> 后紧邻的「起念/念完/话语/续说」等中文当成待念台词。
             _n_lines = sum(1 for _sh in _dshots if _sh.get('line')) if len(_dshots) > 1 else (1 if s.get('line') else 0)
             if _n_lines:
-                _n_tb = t.count('台词时段 ')
+                # v0.44.28：「台词时段」改「人声时段」，旧看板兼容双计数
+                _n_tb = t.count('人声时段 ') + t.count('台词时段 ')
                 _n_quiet = t.count('其余时间画面安静')
                 if _n_tb < _n_lines:
                     errs.append((s['code'], f'台词时间窗缺失或未前置（需{_n_lines}实{_n_tb}）→ 易自编'))
@@ -481,10 +599,20 @@ def check():
             if s['speaker'] == 0:
                 if '旁白不出镜' not in t:
                     errs.append((s['code'], '旁白未声明不出镜'))
+                # v0.44.28 乱说话根治⑤：旁白也须显式绑定音色并紧贴 <d>
+                if (s['line'] and 0 in (getattr(D, 'VOICE_DESC', {}) or {})
+                        and '旁白（人声 <audio 1>）开口说话，对口型：<d>' not in t):
+                    errs.append((s['code'], '旁白锚点缺「（人声 <audio 1>）开口说话，对口型：<d>」绑定'))
             elif s['speaker']:
                 sp = D.ASSETS[s['speaker']]['name']
                 if s['speaker'] not in loc or f"<Subject {loc[s['speaker']]}>严格对口型" not in t:
                     errs.append((s['code'], '未以<Subject N>严格对口型点名说话人 ' + sp))
+                # v0.44.28：说话人锚点须显式绑定音色（（人声 <audio N>））并紧贴 <d>，
+                # 防「<d> 前最后主体是倾听者/道具」时台词派错人。
+                if (s['speaker'] in (getattr(D, 'VOICE_DESC', {}) or {})
+                        and f"（人声 <audio {s['speaker'] + 1}>）开口说话，对口型：<d>" not in t):
+                    errs.append((s['code'],
+                                 f'说话人锚点缺「（人声 <audio {s["speaker"] + 1}>）开口说话，对口型：<d>」绑定'))
                 for c in roles:
                     if c in s['chars'] and c != s['speaker'] and c in loc:
                         if f"<Subject {loc[c]}>" not in t or '保持闭口' not in t:
@@ -631,6 +759,7 @@ def check():
             # v1.6.61：skill 自己注入的正向抑制句含「台词/说话/开口」字眼，但是合法的
             # 「不出声」声明，非 H3 自编台词。扫描前剔除，避免误伤（多 shot 段尾注常见）。
             _LEGAL_SUPPRESS = (
+                '声音仅驱动口型，画面保持纯摄影影像',
                 '台词仅驱动口型，画面保持纯摄影影像',
                 '台词仅驱动口型，画面不显示任何文字',
                 '本段没有台词，画面中没有人开口，只保留环境声',
@@ -706,15 +835,15 @@ def check():
         roles_here = [c for c in s['chars'] if D.ASSETS.get(c, {}).get('type') == '角色']
         audio_n = (s['speaker'] if s['speaker'] in vd
                    else free_key if s['line'] and free_key is not None
-                   else next((c for c in roles_here if c in vd), None))
+                   else next((c for c in roles_here if c in vd), None)) if _seg_has_line else None
         # 参考音频全局号（用户裁定 2026-11-30 音频对称）：<audio G> 的 G=音色资产号+1，
         # 跨镜一致、不再按定义行顺序重排；导演包音频槽 index=G-1，执行前压成 <Audio 1..j>。
         # 期望集合 = 本镜角色资产的音色号+1（角色音色号==资产图号）+ 无资产发声体 audio_n+1。
         want_set = set()
         for g in refs:
-            if D.ASSETS[g]['type'] == '角色' and g in vd:
+            if _seg_has_line and D.ASSETS[g]['type'] == '角色' and g in vd:
                 want_set.add(g + 1)
-        if audio_n is not None:
+        if _seg_has_line and audio_n is not None:
             want_set.add(audio_n + 1)
         got_audio = [int(x) for x in re.findall(r'<audio (\d+)>', defs_block)]
         if len(got_audio) != len(set(got_audio)):
@@ -726,7 +855,9 @@ def check():
         if got_audio and '仅作为声音参考' not in defs_block:
             errs.append((s['code'], '参考音频未声明仅作声音参考'))
         body_block = t.split('detailed_description:')[-1]
-        if re.search(r'<audio \d+>', body_block) or re.search(r'@音频\d+', body_block):
+        # v0.44.28：说话人锚点的「（人声 <audio N>）」是合法显式音色绑定，探针剔除后再查残留
+        _body_probe = re.sub(r'人声 <audio \d+>', '', body_block)
+        if re.search(r'<audio \d+>', _body_probe) or re.search(r'@音频\d+', _body_probe):
             errs.append((s['code'], '正文残留音频占位符（应只在定义段声明，正文靠 (SN) 绑定音色）'))
 
         # 4c) 引导全局关闭：H3 不得残留引导语义；但段内多 shot 的 [Shot 2+]
@@ -747,15 +878,13 @@ def check():
             if getattr(D, 'shot_guide', lambda *_: False)(s):
                 errs.append((s['code'], 'shot_guide 为真但全片无引导镜（判定不一致）'))
 
-    # 5) 资产图：三套模型规范（Moss/H3Image/Qwen）共享同一份 OBS_* 事实，
-    #    每套都要过角色五视图 / 场景镜头视角 / 道具单张 / 零文字末行硬门（v1.6.46）。
+    # 5) 资产图提示词：只保留 Qwen Image 2.1 一套（来自 OBS_* 事实），
+    #    过角色五视图 / 场景镜头视角 / 道具单张 / 零文字末行硬门。
     ASSET_SETS_FOR_CHECK = (
-        ('Moss', getattr(D, 'ASSET_PROMPT_MOSS', None) or D.ASSET_PROMPT),
-        ('H3Image', getattr(D, 'ASSET_PROMPT_H3IMAGE', None) or D.ASSET_PROMPT),
-        ('Qwen', getattr(D, 'ASSET_PROMPT_QWEN', None) or D.ASSET_PROMPT),
+        ('资产图提示词', getattr(D, 'ASSET_PROMPT_QWEN', None) or D.ASSET_PROMPT),
     )
     # v1.6.51 规则（用户裁定）：人物资产提示词必须带性别 + 国籍。
-    # OBS_CHAR[n].gender / nationality 为必填字段，三套资产图首句逐字带出。
+    # OBS_CHAR[n].gender / nationality 为必填字段，资产图首句逐字带出。
     for n, a in D.ASSETS.items():
         if a['type'] != '角色':
             continue
@@ -772,7 +901,7 @@ def check():
                 for k in FIVEVIEW:
                     if k not in p:
                         errs.append((f'图{n}/{label}', f'角色五视图缺 {k}'))
-                # v1.6.48 用户模板硬门：七句骨架逐字出现在三套模型的每张角色图里。
+                # v1.6.48 用户模板硬门：七句骨架逐字出现在每张角色图里。
                 for _line in CHAR_TEMPLATE_LINES:
                     if _line not in p:
                         errs.append((f'图{n}/{label}', '角色图缺用户模板句：' + _line[:18]))
@@ -784,13 +913,13 @@ def check():
                     errs.append((f'图{n}/{label}', '背面重复'))
                 if re.search(r'\d+岁', p):
                     errs.append((f'图{n}/{label}', '残留数字年龄'))
-                # v1.6.51：性别 + 国籍逐字出现在三套角色资产图里（_char_prompt_core 首句注入）。
+                # v1.6.51：性别 + 国籍逐字出现在角色资产图里（_char_prompt_core 首句注入）。
                 _d = (getattr(D, 'OBS_CHAR', {}) or {}).get(n, {})
                 for _field, _name in (('gender', '性别'), ('nationality', '国籍')):
                     _v = _d.get(_field)
                     if _v and _v not in p:
                         errs.append((f'图{n}/{label}', f'角色资产图缺{_name}描述「{_v}」'))
-                # v1.6.54：发型 + 发饰逐字出现在三套角色资产图左区头部特写（_char_prompt_core 注入）。
+                # v1.6.54：发型 + 发饰逐字出现在角色资产图左区头部特写（_char_prompt_core 注入）。
                 for _field, _name in (('hair', '发型'), ('hair_acc', '发饰')):
                     _v = _d.get(_field)
                     if _v and _v not in p:
@@ -810,7 +939,7 @@ def check():
             if '画面上不应出现任何文字、水印或乱码符号' not in p:
                 errs.append((f'图{n}/{label}', '缺零文字末行'))
 
-    # 5b) 06 音色参考提示词：Qwen3-TTS 节点拼接顺序 + wav 文件名
+    # 5b) 04 音色参考提示词：Qwen3-TTS 节点拼接顺序 + wav 文件名
     for n, v in getattr(D, 'VOICE_DESC', {}).items():
         p = voice_prompt(n)
         want = ", ".join([v['base'], v['timbre'], v['emotion'], v['style'], v['custom']]) + '.'
@@ -821,8 +950,11 @@ def check():
 
     # 6) 禁用字段全局扫描（无分镜图文件）
     files = ['00_故事梗概.md', '01_剧本.md', '02_分镜脚本.md',
-             '03_资产图提示词_MOSS-Image.md', '04_资产图提示词_H3Image.md', '05_资产图提示词_QwenImage21.md',
-             '06_音色参考提示词.md', '07_H3视频提示词.md', '00_新管线工作台.html']
+             '03_资产图提示词.md',
+             '04_音色参考提示词.md', '05_H3中文对照.md', '06_H3英文投喂.md', '00_新管线工作台.html']
+    for obsolete in ('03_资产图提示词_MOSS-Image.md', '04_资产图提示词_H3Image.md', '05_资产图提示词_QwenImage21.md'):
+        if os.path.exists(os.path.join(ROOT, obsolete)):
+            errs.append((obsolete, '残留已废弃的 Moss/H3Image 资产图提示词产物'))
     files += ['逐镜投喂/' + f for f in os.listdir(txt_dir)] if os.path.isdir(txt_dir) else []
     for name in files:
         fp = os.path.join(ROOT, name)
@@ -989,6 +1121,9 @@ def check():
             if '导演风格要求' in t:
                 errs.append((code, '未选风格却出现风格参数行'))
 
+    # 3b) 06 H3 英文投喂直出门（不依赖后期编译）：逐字同步 / 六段 / 台词 / 占位符 / 零汉字 / 防骨架
+    errs.extend(check_h3_en(D, tbl))
+
     # 8) HTML 与逐镜 txt 同步
     hp = os.path.join(ROOT, '00_新管线工作台.html')
     if os.path.exists(hp):
@@ -998,14 +1133,23 @@ def check():
             errs.append(('HTML', '找不到 const P'))
         else:
             p = json.loads(m.group(1))
-            h3 = [x for x in p if '07 H3 投喂原文' in x['t']]
-            for tag in ('t0', 't1', 't2', 't3', 't4', 't5', 't6', 't7'):
+            h3 = [x for x in p if '05 H3 中文对照' in x['t']]
+            for tag in ('t0', 't1', 't2', 't3', 't4', 't5', 't6'):
                 if f'data-t="{tag}"' not in h:
                     errs.append(('HTML', f'缺标签 {tag}'))
-            # 三套资产图卡片必须都在看板 P 数组里（v1.6.46）
-            for key in ('MOSS-Image', 'H3 Image', 'Qwen Image 2.1'):
-                if key not in h:
-                    errs.append(('HTML', f'缺资产图规范标签 {key}'))
+            # 资产图提示词（Qwen Image 2.1）在看板 P 数组里，且不得残留 Moss/H3Image
+            if 'Qwen Image 2.1' not in h:
+                errs.append(('HTML', '缺资产图提示词规范标签 Qwen Image 2.1'))
+            for key in ('MOSS-Image', 'Moss资产图', 'H3Image资产图', 'MiniMax H3 Image 规范'):
+                if key in h:
+                    errs.append(('HTML', f'残留已废弃资产图标签 {key}'))
+            en = [x for x in p if '06 H3 英文投喂' in x['t']]
+            if len(en) != len(h3):
+                errs.append(('HTML', f'H3 英文投喂段数不一致：{len(en)} vs 中文 {len(h3)}'))
+            for x in en:
+                body = re.sub(r'<d>[^<]*</d>', '', x['p'])
+                if re.search(r'[\u4e00-\u9fff]', body):
+                    errs.append(('HTML', f'{x["t"]} <d> 外残留汉字'))
             unsync = [x['t'] for x in h3
                       if x['p'] != tbl.get(x['t'].split(' · ')[0], '').rstrip('\n')]
             if unsync:
@@ -1016,7 +1160,7 @@ def check():
                     if _needle not in x['m']:
                         errs.append(('HTML', f'{x["t"]} 卡片头缺 6i 元信息「{_needle}」'))
             if '分段续写时间轴' not in h:
-                errs.append(('HTML', 't7 说明缺「分段续写时间轴」（v1.6.58）'))
+                errs.append(('HTML', 't5 说明缺「分段续写时间轴」（v1.6.58）'))
             # 固定导航 + 仅内容滚动（用户裁定 2026-11-30，SKILL.md §3.1 第8条）
             for needle, msg in (
                 ('html,body{height:100%}', '缺 html,body 高度 100%'),

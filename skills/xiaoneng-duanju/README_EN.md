@@ -1,14 +1,14 @@
-# xiaoneng-duanju (XiaoNeng Short Drama)
+﻿# xiaoneng-duanju (XiaoNeng Short Drama)
 
 [简体中文](README.md) · English
 
 Adapts a novel / screenplay into a production-ready prompt pack for **MiniMax H3 V8 Ref2VA**, delivered as a single-file **offline HTML workbench** you can double-click to open, with one-click export of a `.mmxpack.zip` director pack that imports directly into the ComfyUI timeline director.
 
-> **Companion director: V9.0 (plugin version 0.9.0)** — https://github.com/as36160686-andy/ComfyUI-MiniMaxH3-TimelineDirector
+> **Companion director: xiaoneng-director** — https://github.com/as36160686-andy/xiaoneng-director
 >
 > The director pack produced by this skill is aligned with V9.0 semantics: shared material pool, inter-segment guidance, resolution presets and per-segment material slots are all generated to match. After import, asset images and reference audio are attached by the pack — no per-shot manual upload.
 
-**Current version v1.6.63** (2026-12-20): three capabilities adopted from forest-laoli-h3 — director pre-thinking, word-root cleaning discipline, and bad-frame diagnosis (all authoring/diagnosis discipline; no change to the eight products or workboard). Full highlights at the bottom and in `CHANGELOG.md`.
+**Current version v1.7.0** (2027-01-02): the pipeline upgrades to the **V9 rule base + seven products** — the rule base inherits manju-laoli-skill V9.0.0 (three rule groups, D seam nine locks, nine money-burning P0 hard red lines, dual pre-director thinking gates; H3 adaptation boundary in `references/v9-inheritance.md`); products are now seven (00 story synopsis → ① screenplay → ② storyboard → ③ asset-image prompts (single Qwen Image 2.1 set) → ④ voice reference prompts → ⑤ H3 Chinese comparison (QC) → ⑥ H3 English feed), and **⑥ the English feed is written directly by the skill when authoring the story/storyboard into `data.py::H3_EN`, exported verbatim with no post-compilation by the director console** (`<d>` dialogue stays verbatim Chinese, body text is all-English with no Chinese engineering word roots, global placeholder numbers match the Chinese comparison exactly); a resolution preset (0.5/0.6/0.7/0.8/0.9MP, capping per-segment duration 8–14s) is asked before generation. Also includes the three forest-laoli-h3 capabilities (v1.6.63) and the word-root cleaning **class ⑨ "text-carrier co-frame root"** added from live testing in v1.6.66 (a lit phone/paper/sign co-framed with the speaker in a dialogue window routes the dialogue into burned-in subtitles — suppression sentences cannot stop it, the composition must change) plus diagnosis code D26b; the authoritative files `references/word-root-cleaning.md` / `diagnose.md` / `director-prethinking.md` are all present. Full highlights at the bottom.
 
 ---
 
@@ -23,7 +23,7 @@ flowchart TD
     E --> F[perf_data.py per-shot performance]
     E --> G[build.py generates 8 artifacts]
     F --> G
-    G --> H["Single-file offline HTML workbench<br/>t0..t7 tabs / light+dark theme / one-click copy"]
+    G --> H["Single-file offline HTML workbench<br/>t0..t6 tabs / light+dark theme / one-click copy"]
     G --> I[director_pack.py exports .mmxpack.zip]
     H --> J[validate.py deterministic quality gates<br/>EXIT=0 required before delivery]
     I --> J
@@ -48,26 +48,25 @@ flowchart TD
 
 ---
 
-## The 8-Artifact Pipeline (order is fixed)
+## The 7-Artifact Pipeline (order is fixed)
 
 | Step | Artifact | Description |
 | --- | --- | --- |
 | 00 | `00_story_synopsis.md` | Seven `SYNOPSIS` elements: logline / creative intent / theme / episode structure / character arc / opening hook / adaptation rules |
 | 01 | `01_screenplay.md` | Original dialogue kept verbatim; `HOOK_MODE` three-way choice |
 | 02 | `02_storyboard.md` | 4s to resolution-tier cap per segment (shots designed first; pick 0.5–0.9MP before generation, see SKILL.md 1a); ≤26 chars single shot / ≤60 chars merged segment; per-shot director notes |
-| 03 | `03_asset_prompts_MOSS-Image.md` | MOSS-Image: long natural language, five decisions |
-| 04 | `04_asset_prompts_H3Image.md` | MiniMax H3 Image: whole-image description + per-element placement + exclusion list |
-| 05 | `05_asset_prompts_QwenImage21.md` | Qwen Image 2.1: medium declaration + five-part structure + style-tag line |
-| 06 | `06_voice_prompts.md` | Qwen3-TTS VoiceDesign format |
-| 07 | `07_H3_video_prompts.md` + `per_shot/*.txt` | MiniMax H3 V8 Ref2VA six-section feed text |
+| 03 | `03_asset_prompts.md` | Qwen Image 2.1 only (renamed Asset Image Prompts): medium declaration + five-part structure + style-tag line |
+| 04 | `04_voice_prompts.md` | Qwen3-TTS VoiceDesign format |
+| 05 | `05_H3_zh_reference.md` + `per_shot/*.txt` | MiniMax H3 V8 Ref2VA Chinese reference for QC |
+| 06 | `06_H3_en_feed.md` | English feed exported to video generation: <d> dialogue verbatim Chinese, English elsewhere, identical global placeholder numbers |
 
-The three asset-image prompt sets share one `OBS_CHAR / OBS_SCENE / OBS_PROP` appearance fact; they differ only in organization and wording, so looks never contradict each other.
+Only the Qwen Image 2.1 asset-image prompt set remains (Moss/H3Image removed), generated from a single `OBS_CHAR / OBS_SCENE / OBS_PROP` fact; keep the Chinese H3 version for QC and export the English feed to video generation (<d> dialogue verbatim Chinese).
 
 ---
 
 ## Offline HTML Workbench
 
-`00_workbench.html`: eight tabs in fixed order `t0 Synopsis → t1 Screenplay → t2 Storyboard → t3 Moss assets → t4 H3Image assets → t5 Qwen assets → t6 Voice → t7 H3 feed text`, opening on `t0`. Title and tab bar are fixed while only the content area scrolls; every prompt has one-click copy; light/dark theme persists via `localStorage` with no flash on first paint. No external CSS/JS — works directly over `file://`. Format is locked and enforced by validator gates.
+`00_workbench.html`: seven tabs in fixed order `t0 Synopsis → t1 Screenplay → t2 Storyboard → t3 Asset Image Prompts (Qwen 2.1) → t4 Voice Reference → t5 H3 Chinese Reference → t6 H3 English Feed`, opening on `t0`. Title and tab bar are fixed while only the content area scrolls; every prompt has one-click copy; light/dark theme persists via `localStorage` with no flash on first paint. No external CSS/JS — works directly over `file://`. Format is locked and enforced by validator gates.
 
 ---
 
@@ -161,13 +160,14 @@ xiaoneng-duanju/
 | Pipeline orchestration | WorkBuddy + this skill (pure Python scripts, no API keys) |
 | Asset images | ComfyUI + Qwen Image 2.1 |
 | Reference audio | ComfyUI + Qwen3-TTS VoiceDesign |
-| Video generation | **ComfyUI-MiniMaxH3-TimelineDirector V9.0** (MiniMax H3 V8 Ref2VA) |
+| Video generation | **xiaoneng-director V9.0** (MiniMax H3 V8 Ref2VA) |
 | Frame grid | 24 FPS, 4s to resolution-tier cap (0.5–0.9MP) story-driven, frame counts aligned to `17k+5` |
 
 ---
 
 ## Recent Version Highlights
 
+- **v1.7.0** (2027-01-02): V9 rule base + seven-product pipeline (see "Current version" above); six-pass word-root cleaning (pass 6 removes text carriers) and diagnosis codes D26a/D26b.
 - **v1.6.63** (2026-12-20): three capabilities adopted from the open-source forest-laoli-h3 project, all adapted to Chinese body text with no regression to existing rules:
   - `references/director-prethinking.md` — director pre-thinking before scripting/storyboarding (physical container check, shootability translation, framing-driven blocking, five-step director decisions, stage state card, self-check three questions).
   - `references/word-root-cleaning.md` — word-root cleaning discipline (H3 renders by word roots; eight forbidden-root classes + nine rewrite formulas + five-pass cleaning; suppression sentences such as lip-lock / closed-mouth / voiceover / headcount anchor / subtitle / time-window are exempt).

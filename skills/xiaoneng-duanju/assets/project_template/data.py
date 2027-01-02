@@ -2,17 +2,15 @@
 """新项目单一真相源模板 — 复制到项目 _构建/ 后按剧填写
 所有 md / txt / HTML 由 build.py + build_board.py 从本文件生成，禁止手改产物。
 
-资产图提示词按三种模型规范各出一套（v1.6.46）：填 OBS_CHAR / OBS_SCENE / OBS_PROP 三组数据字典，
-由 asset_observer 的 build_all_moss / build_all_h3image / build_all_qwen 组装成三套 ASSET_PROMPT_*，
-共享同一份外观事实。角色资产图=16:9 横屏 5 View 左中右分区（2头面特写+2无头站姿+1全身背面）；场景=镜头视角无人空镜；道具=单张白底照。
-八产物流程（故事梗概→剧本→分镜脚本→03 Moss资产图→04 H3Image资产图→05 Qwen资产图→音色参考提示词→H3视频提示词），
+资产图提示词只保留 Qwen Image 2.1 一套并改名为「资产图提示词」：填 OBS_CHAR / OBS_SCENE / OBS_PROP 三组数据字典，
+由 asset_observer 的 build_all_qwen 组装成 ASSET_PROMPT_QWEN（ASSET_PROMPT 为兼容别名）。
+角色资产图=16:9 横屏 5 View 左中右分区（2头面特写+2无头站姿+1全身背面）；场景=镜头视角无人空镜；道具=单张白底照。
+七产物流程（故事梗概→剧本→分镜脚本→03 资产图提示词→04 音色参考提示词→05 H3 中文对照→06 H3 英文投喂），
 无分镜图环节：资产图直接作 H3 V8 Ref2VA 参考图；IMGFX 提供每张资产图的丰富描述（subject_definitions 用）。
 
 文件名与字段均为通用示例，按你的剧本替换全部内容即可。
 """
-from asset_observer import (build_all_moss as obs_build_moss,
-                            build_all_h3image as obs_build_h3image,
-                            build_all_qwen as obs_build_qwen)
+from asset_observer import build_all_qwen as obs_build_qwen
 
 # ---------- 项目元信息 ----------
 TITLE = "示例剧名"
@@ -179,9 +177,9 @@ ASSETS = {
 # 角色：age 用生命阶段（"二十出头""年方十五"），不要"22岁"；face/outfit/accessory 带材质与颜色修饰；
 #       side/back 描述侧面背面可见信息；aura 写气质。四视图结构与零文字末行由 asset_observer 自动加。
 # ★ v1.6.51 规则：每个角色必须填写 gender（性别）与 nationality（国籍/地域）；
-#   三套资产图提示词首句自动带出，validate.py 逐字硬门检查，缺字段或提示词缺描述即 FAIL。
+#   资产图提示词首句自动带出，validate.py 逐字硬门检查，缺字段或提示词缺描述即 FAIL。
 # ★ v1.6.54 规则：每个角色必须填写 hair（发型）与 hair_acc（发饰）；
-#   三套资产图左区头部特写自动带出，validate.py 逐字硬门检查，缺字段或提示词缺描述即 FAIL。
+#   资产图提示词左区头部特写自动带出，validate.py 逐字硬门检查，缺字段或提示词缺描述即 FAIL。
 OBS_CHAR = {
  1: dict(age="二十出头的", gender="男性", nationality="中国", identity="普通青年",
    face="一张清瘦长脸，颧骨略高、下颌线收窄、两颊微凹；细淡的眉、眉眼距偏窄，细长的眼睛眼尾微垂，挺直的鼻梁收向略尖的鼻头，薄而色淡的唇，面色略显苍白",
@@ -225,11 +223,9 @@ OBS_PROP = {
          light="光线是均匀的自然光，纸页与布纹的质感如实呈现"),
 }
 
-# 三套模型规范提示词：共享同一份 OBS_*，只按规范组织措辞（v1.6.46）
-ASSET_PROMPT_MOSS = obs_build_moss(OBS_CHAR, OBS_SCENE, OBS_PROP)      # 03 MOSS-Image
-ASSET_PROMPT_H3IMAGE = obs_build_h3image(OBS_CHAR, OBS_SCENE, OBS_PROP)  # 04 MiniMax H3 Image
-ASSET_PROMPT_QWEN = obs_build_qwen(OBS_CHAR, OBS_SCENE, OBS_PROP)      # 05 Qwen Image 2.1
-ASSET_PROMPT = ASSET_PROMPT_QWEN  # 兼容别名：旧代码/旧校验读 ASSET_PROMPT 即 Qwen 套
+# 资产图提示词（Qwen Image 2.1，唯一一套）：来自 OBS_* 外观事实
+ASSET_PROMPT_QWEN = obs_build_qwen(OBS_CHAR, OBS_SCENE, OBS_PROP)      # 03 资产图提示词
+ASSET_PROMPT = ASSET_PROMPT_QWEN  # 兼容别名：旧代码/旧校验读 ASSET_PROMPT 即资产图提示词
 
 # ---------- 声线（仅 H3 正文「以…声说」使用，非档案字段）----------
 # 0 = 画外旁白（开场钩子专用）：出声不出镜、不做口型；其余按资产号。
@@ -410,3 +406,30 @@ for i, s in enumerate(SHOTS, 1):
         s['camera'] = strip_push(s['camera'])
     PERF[i] = (s['emotion'], s['expression'], s['eyes'], s['micro'], s['camera'])
     DUR_BY_NO[i] = s['dur']
+
+# ---------- 06 H3 英文投喂正文（skill 直接撰写，单一真相源；不经导演台后期编译）----------
+# ★ 调用 xiaoneng-duanju skill 的 AI 在写故事/分镜时直接按最终 SHOTS 的 s['code'] 逐镜撰写英文正文，
+#   填入本字典；build.py::build_h3_en() 与 build_board.py::t6 逐字输出本字典，不做任何骨架/编译/改写。
+#   缺镜号 → build.py 抛 ValueError，validate.py 对应门 FAIL 并点名缺号。
+# 契约：键 = 最终镜号 code（严格合并后的 s['code']，如 "E1-S01"）；
+#       值 = 六段字典（键固定、顺序固定，段间空行由 build.py 渲染，勿在值内重复写段名）：
+#         "subject_definitions": "英文定义行；<Subject N> / <Picture N> 与 05 中文版同全局号，角色附 <audio N>（timbre-only voice reference）。",
+#         "summary": "英文一句任务摘要（reference generation / video continuation + reference generation）。",
+#         "retention_analysis": "英文保留分析，<Subject N>: fully_preserved ... / <audio N>: reference - timbre-only voice reference.",
+#         "detailed_description": "英文正文主体（≥60 英文实词）：按 [Shot k] 写动作因果链/站位/机位/光线/口型锁；<d>[Chinese] ...</d> 台词逐字保中文。",
+#         "overall_soundscape": "英文画面内真实声景。",
+#         "non_diegetic_music": "英文画外配乐（默认无配器、仅保留环境底噪）。"
+# 硬门：<d> 内台词逐字与 05 中文对照一致（除非角色被指定说非中文语言）；<d> 外零汉字；
+#       <Subject N>/<Picture N>/<audio N>/(SN) 编号集合与 05 逐字一致；无中文工程指令与描述性词根。
+# 填写示例（请按实际镜号与中文 05 版本逐镜替换，不要留骨架）：
+# H3_EN = {
+#   "E1-S01": {
+#       "subject_definitions": "<Subject 1> = Lin Wan (from <Picture 1>), <audio 2>: reference - timbre-only voice reference guiding newly generated speech.",
+#       "summary": "[reference generation] <Subject 1>, 4 s, visual action carried by the reference image.",
+#       "retention_analysis": "<Subject 1>: fully_preserved - appearance carried by the reference image.\n<audio 2>: reference - timbre-only voice reference.",
+#       "detailed_description": "[Shot 1] 00:00.000 <Subject 1> (S1) sits beside the old wooden desk in a 16:9 medium shot, ..., lip-sync tightly matched; <d>[Chinese] 我自会试上一试。</d>",
+#       "overall_soundscape": "Soft daylight room tone, faint paper rustle, no extra voices.",
+#       "non_diegetic_music": "No instrumental music, only the natural ambient bed.",
+#   },
+# }
+H3_EN = {}

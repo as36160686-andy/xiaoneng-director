@@ -141,9 +141,34 @@ def main():
     vid_files = body_of(asyncio.run(api.xnd_project_files(FakeRequest(query={"kind": "video"}))))
     assert [f["filename"] for f in vid_files["files"]] == ["S01-S05_00001_.mp4"], vid_files
 
+    # ── 4b. 生成文件删除：项目目录优先；旧产物落在 ComfyUI 原始输出目录也能删 ──
+    del_target = proj / "images" / "待删图片_00001_.png"
+    del_target.write_bytes(b"DEL")
+    deleted = body_of(asyncio.run(api.xnd_project_file_delete(
+        FakeRequest(body={"filename": del_target.name, "subfolder": "images"}))))
+    assert deleted["ok"] and deleted["deleted"] == "images/待删图片_00001_.png" and not del_target.exists(), deleted
+    original_out = TMP / "default_output"
+    (original_out / "legacy").mkdir(parents=True, exist_ok=True)
+    legacy_file = original_out / "legacy" / "旧产物.png"
+    legacy_file.write_bytes(b"OLD")
+    # 活动项目是 项目A（当前输出目录=项目A），但旧产物在启动时原始输出目录：仍要删掉
+    deleted_legacy = body_of(asyncio.run(api.xnd_project_file_delete(
+        FakeRequest(body={"filename": "旧产物.png", "subfolder": "legacy"}))))
+    assert deleted_legacy["ok"] and deleted_legacy["deleted"] == "legacy/旧产物.png" and not legacy_file.exists(), deleted_legacy
+    bad_name = asyncio.run(api.xnd_project_file_delete(FakeRequest(body={"filename": "../逃逸.png"})))
+    assert bad_name.status == 400, bad_name.status
+    bad_sub = asyncio.run(api.xnd_project_file_delete(FakeRequest(body={"filename": "x.png", "subfolder": "../../"})))
+    assert bad_sub.status == 400, bad_sub.status
+    missing_del = asyncio.run(api.xnd_project_file_delete(FakeRequest(body={"filename": "不存在.png"})))
+    assert missing_del.status == 404, missing_del.status
+
     # ── 5. 打开项目：清空/切回原始输出目录 → 还原素材与状态 ────────────────
     asyncio.run(api.xnd_project_clear_active(FakeRequest()))
     assert FS["out"] == str(TMP / "default_output"), "clearing project should restore original output dir"
+    no_proj_file = Path(FS["out"]) / "无项目产物_00001_.png"
+    no_proj_file.write_bytes(b"X")
+    deleted_no_proj = body_of(asyncio.run(api.xnd_project_file_delete(FakeRequest(body={"filename": no_proj_file.name}))))
+    assert deleted_no_proj["ok"] and not no_proj_file.exists(), deleted_no_proj
     (input_dir / "a.png").unlink()
     (input_dir / "v.wav").unlink()
     (sb / "storyboard.json").unlink()  # 共享目录丢一份也能从项目恢复

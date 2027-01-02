@@ -4,6 +4,85 @@ All notable changes to this project will be documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). This project is released under GPL-3.0.
 
+## [Unreleased]
+
+## [0.44.27] - 2027-01-02
+
+### Changed
+
+- **H3 英文投喂改为 xiaoneng-duanju skill 生成时直出，导演台与引擎彻底移除后期编译**：skill 在写故事/分镜时直接撰写 `D.H3_EN` 六段英文正文（`<d>` 台词逐字保中文、全局占位符与 05 中文对照一致），`build.py` 逐字生成 `06_H3英文投喂.md` 与看板 `#t6`，缺 `H3_EN` 即报错/FAIL，不留英文骨架。故事看板移除 `ensureEnglishPrompts` / `strictEnglishFallback` 与 `/xiaoneng-director/h3/compile-en` 调用，H3 导出一律逐字读取英文投喂 tab（新七标签 `#t6`、旧八标签 `#t8`）的 `<pre>` 原文，中文对照 tab 仅留质检；若英文投喂版缺失或为空，报错提示「当前故事看板缺少由 xiaoneng-duanju skill 直接生成的英文投喂版，请用该技能重新生成故事看板」。引擎 `_encode_timeline_plan` 不再调用 `compile_h3_prompt_en`，`h3_prompt_compiler.py` 与 `/xiaoneng-director/h3/compile-en` 路由已删除，只保留 `_localize_prompt_references` 的全局号→本段槽位映射；遇到旧看板中文正文仅告警提示重生成。
+
+### Added
+
+- **生成结果卡片只认「导入素材」按钮**：点卡片任意位置不再静默导入导演台素材库，缩略图悬停提示同步改为引导点右下角「导入素材」；避免误触把尚未挑选的结果混进参考槽。
+- **导演台视频生成·左侧素材栏单选/全选/批量删除**：图片与音频素材卡新增独立复选框（音频选择集与图片、分段选择互不影响），标题栏新增「全选」（部分选中时显示半选态）、「删除选中 (n)」，无选中时禁用。删除仅移除当前栏，且只物理删除未被另一列表（生成结果/素材视频）引用的文件；选中集合按素材 id 维护，素材被 x 删除或清空后自动从选中集合收敛。
+- **H3 投喂原文导出到视频生成保持全局占位符编号**：故事看板「H3 投喂原文」导出、导演包导入与手传素材现在都带 `globalIndex`（投喂原文的全局资产图号/音频号），导出时不再把 `<Picture 3>`/`<audio 2>` 改写成段内 `<Picture 1>`/`<audio 1>`；提示词文本与投喂原文逐字同号（含素材池按全局号去重排序、@ 菜单与左侧素材库标签同号显示）。运行时由后端 `_localize_prompt_references` 在编码前按 `globalIndex` 把全局号映射到本段实际编码引用槽位（图片/音频各自独立坐标，沿用插入序、上限与锁定音频跳过规则），H3 实际参考不偏移。
+- **中文提示词参考（v0.45.3，台词不改英文；已被本版「直出英文」取代）**：该版曾由引擎 `h3_prompt_compiler.py` 后期编译为英文并在故事看板「06 H3 投喂原文」新增可折叠「中文提示词参考」，视频生成页每段不展示中文对照、不写 `promptZh`、`<d>` 内台词保留中文原话；现改为 xiaoneng-duanju skill 生成故事时直接撰写英文正文（见本版 Changed），中文对照保留作质检，后期编译器与路由已移除。
+
+### Fixed
+
+- **standalone 完成日志分支顺序（完成时间/总耗时缺失）**：`xndStageApply` 此前把「finish 载荷（带 `stage` 字段的收尾事件）」拦进运行中分支，`done` 分支永远等不到、完成时间与总耗时无法回填；改为 `if (d.phase === "done" || d.phase === "finish" || d.stage === "done")` 先判完成，finish 载荷直接落完成态。
+- **段3 烧字幕根治（异乡除夕 S03 实测）**：xiaoneng-duanju skill 落地词根清洗**第⑨类「文字载体共镜根」**（说话窗口内亮屏手机/纸张/招牌与说话人同框，台词被路由成烧字幕；抑制句拦不住、必须改构图）与诊改 **D26b 构图级烧字幕码**（`references/word-root-cleaning.md` / `references/diagnose.md`，v1.6.66→v1.7.0）；本段按 D26b 处方改第三镜翻拍构图——对白窗口只留人脸+背景，文字载体提前一镜展示。同步内置 skill 副本到 v1.7.0（七产物 + H3_EN 直出 + director-prethinking.md）。
+- **生成日志不再停在旧状态/显示半截残片（「只生成 1/3 段、没有生成时间」根因）**：standalone 工作台日志此前只订阅 `minimax_h3_timeline_progress` WebSocket——页面没开着或 WS 断链时日志永远不更新，而 localStorage 持久化又会把上次被中断运行（如整夜关机杀死的任务）的半截日志恢复成永久显示，且「阶段耗时」要等下一个阶段事件才倒填、被杀死的运行永远等不到。现改由 `/xiaoneng-director/stage-events` 轮询单一通道驱动（开屏按事件环重放最近历史、按载荷 ts 精确还原每阶段耗时与总耗时，此后每 2 秒按单调 seq 拉差量补漏；断档 >90 秒自动分轮）；事件环里所有日志相关载荷本就带 `seq`+`ts` 入环，纯前端修改，刷新页面即生效。
+- **段槽按数组下标覆盖导致人物/音色错位（异乡除夕 S03 林远变母亲的根因）**：`_merge_indexed_segment_assets` 改为按资产的全局号（`globalIndex`，或手传素材文件名 `图N`/`音频N`，音频号 N→`<audio N+1>`）落到同号库槽，不再用段槽数组位置覆盖库前几槽。此前 S03 段槽只有 `[图3 宿舍]`，按位置覆盖了库槽 0，把 `图1 林远` 从 `<Picture 1>` 抹掉，却保留 `图2 母亲` 与延续的母亲声线，于是林远段被画成母亲说话。
+- **悬空 `<audio N>` 与中文工程词根烧录字幕**：`_localize_prompt_references` 不再把无映射的 `<Picture N>`/`<audio N>` 原样留在提示词里，改为剥除并写警告；`_create_timeline_plan` 对无 `<d>` 台词的段不编码独立参考音频（无台词段挂人声参考会被 H3 语音分支念出样本内容）。导出侧做词根级清洗，删除「人声时段/其余时间画面安静/严格对口型/声音仅驱动口型/本段没有台词/口型锁定/仅作为声音参考/不复制原声音内容」等中文指令，只保留 `<Subject N>`、`<Picture N>`、`<audio N>` 与 `<d>` 结构并保留全局占位符原号；换音色段自动关闭 `continuityFromPrev`/`guideFrames`。asset-slots 端点失败时不再静默留空槽，改为按本地池全局号重建并显式报错提示缺资产。
+- **H3 乱说话根治三连（异乡除夕案例复盘）**：① 无台词段不再声明任何参考音频——`build.py` 按「本段有台词」条件输出角色定义行的 `参考音频 <audio N>`、summary 的声音关系句与 retention 的音频枚举；含人声的参考音频是 H3 语音分支的激活源，无 `<d>` 段挂上人声参考会被当成待发声内容（异乡除夕 E1-S01 无台词却声明 `<audio 2>` 实证）。`validate.py` 音频相关门同步按段内是否真有台词（含多 shot 任一 shot 有台词）放宽。② 说话人显式绑定音色并紧贴 `<d>`：`_speech_of` 三分支（旁白/角色/无资产发声体）改为「`<Subject N>（人声 <audio N+1>）开口说话，对口型：<d>…`」，`(SN)` 码剥除后 H3 只能靠「`<d>` 前最后提到的主体」猜说话人，倾听者/道具排最后时台词会派错人；多 shot 段尾注插入时把锚点从原位挪到尾注之后，保证永远紧贴 `<d>`。`validate.py` 新增旁白/说话人锚点绑定硬门；正文音频占位符探针剔除合法 `人声 <audio N>` 绑定后再查残留。③ `_h3_hygiene` 与 JS 兼容层的裸名括注剥除加负向先行豁免 `（人声 …）`，显式音色绑定不会被当裸名括注剥掉。
+- **H3 烧录字幕词根二次清洗**：「台词时段 」改「人声时段 」（build.py 两处 + JS 旧看板兼容替换）、「台词仅驱动口型，画面保持纯摄影影像」改「声音仅驱动口型…」——「台词」词根紧贴 `<d>` 实测仍会诱导 H3 把台词画成烧录字幕，「人声/声音」是纯音频域词根无视觉画面歧义。`validate.py` 白名单收录新句并保留旧句兼容（旧看板导出仍可过门）。
+- **导演包导入 refAudios 为单对象时引用整段丢失**：部分导演包把 `refAudios`/`refs` 写成 `{"index": 1}` 而非数组（异乡除夕包实证）——`timeline_pack.py` 直接 for 迭代 dict 得到字符串键、`isinstance dict` 判 False，音频/图片引用被静默丢弃、段素材槽全空。新增 `_ref_list` 归一化（dict→[dict]）；同时修复 `add_image/add_audio` 的 `if global_index:` 把全局号 0 丢掉的问题（改 `is not None`）。
+- **导入导演包后「一键导入」仍可把新生成素材挂入视频生成分段**：原先只在分段素材槽为空时才能挂入，导入导演包后段槽已带参考图/参考音，生成的图像/音频只进素材库不落分段。现改为按看板顺序把生成结果追加挂入对应分段的素材槽（同 id 已在槽内不重复，超上限/无对应分段的如实计入状态提示），导演包原有参考素材保留不动。
+- **生成结果删除不再「只删结果」——整链路同步**：被删除的生成结果写入持久化隐藏集合（`xnd.gen.hiddenResults.v1`），同时从一键生成批次记录 `batchResults` 移除并清掉「已导入」映射；此后刷新/重新拉取结果与页面重载都不会复活，一键导入（含残留旧批次记录）与直接导入一律跳过已删除项并给出「已跳过已删除」提示；同名文件重新生成后可作为新结果再次导入。Windows 下文件被已展示的预览短暂占用（WinError 32）时，等结果卡片摘除后短延时重试 4 次，尽量完成物理删除；即使物理删除失败，结果与链路仍保持已删除状态。
+- **视频生成成片只进插帧放大的「素材视频」，不再串入「生成结果」**：按 `/history` 的产出节点来源区分项目 `video/` 目录中的视频（导演台节点 `MiniMaxH3TimelinePlanner`/`MiniMaxH3TimelineDirector`/`MiniMaxH3DirectorSaveVideo` → 成片；`xiaoneng_FrameInterpUpscale` → 插帧放大产物），并持久化来源登记 `xnd.gen.finalVideos.v1` / `xnd.gen.enhanceOutputs.v1`（随项目快照保存、随项目清空重置）；成片轮询只认导演台成片节点输出，扫盘兜底 `/minimax_h3_timeline/latest_video` 支持 `exclude`/`prefer` 过滤，插帧放大产物不再被回灌成素材视频；删除素材视频时同步清掉成片登记，刷新不会复活。
+- **整时间线分段计划补上「无台词段剥参考音频」防护（v0.45.3）**：原先仅在选中单段导出时剥除无 `<d>` 台词段的独立人声参考，整时间线 `_plan_for_segment` 漏检；现抽出 `_omit_silent_segment_ref_audio` 并在两条路径统一调用，保留 `audioMode:"locked"` 轨道，避免无台词段被样本语音激活乱说话。
+
+## [0.44.26] - 2026-12-31
+
+### Fixed
+
+- **点导演台右上角 X 不再关闭/刷新页面**：`CloseClickGuard` 低级鼠标钩子命中窗口关闭按钮区域后吃掉这次点击并弹出询问框。修正了 DPI 坐标量纲错配（低级钩子 `pt` 恒为物理像素，而本进程 DPI 无感知时 `GetWindowRect` 为虚拟化逻辑坐标、`DwmGetWindowAttribute` 外框已为物理像素）：判定点与可见外框统一折算为物理像素比较，`WindowFromPoint` 仍按本进程 DPI 清单传入对应坐标，并兼容感知/无感知两种清单。
+- **询问框第二次弹出时创建失败导致误退出**：原先每次都 `RegisterClassW` 同一个类名（第二次报 1410 被忽略，沿用上一次的窗口过程闭包，状态已返回）；且 `CreateWindowExW` 失败时 `ask_close_choice` 返回 `False`，被当成「彻底关闭」直接 `shutdown_all()` 杀引擎退出。现每次弹框用唯一类名注册并常驻窗口过程回调；创建/注册失败一律返回 `None`（取消，页面保持打开）。`_director_windows()` 按类名前缀排除所有询问框窗口。
+- **询问框从后台线程弹出可能被其他窗口挡住**：创建后临时置顶（`HWND_TOPMOST`）+ 抢前台 + 置焦点到「是」，随后恢复 `HWND_NOTOPMOST`；正文条目间加空行、高度加大，避免行距挤在一起。
+- 实测：X 点击 → 钩子拦截（窗口不关不重载、询问框弹出并到前台）→ 询问框 X/Esc 取消保留页面；再 X →「是（最小化到托盘）」→ 驻留托盘 → 托盘双击重开（不再弹框）；再 X →「否（彻底关闭）」→ 引擎停止、启动器退出。
+
+## [0.44.25] - 2026-12-31
+
+### Fixed
+
+- **托盘双击重开失效的根因修复（线程消息队列错配）**：托盘隐藏消息窗原先在调用线程（主线程）创建，而 GetMessageW 消息循环跑在另一条 daemon 线程上——PostMessage 进的是「创建窗口的线程」的队列，于是双击/右键消息永远躺在主线程队列里没人取。现改为在 run_loop 线程内部创建窗口（install() 移入 run_loop 开头，调用方以 `_ready` Event＋`_install_ok` 等待并判定成败），窗口、队列、泵三者同线程。
+- **托盘重开后二次 X 关闭不再弹询问框**：watcher 把窗口句柄缓存在局部变量里，托盘重开换新 HWND 后局部副本仍指旧句柄，IsWindow 恒 False 且 last_present 已为 False → 静默跳过。现每 tick 重读 `self._ui_hwnd`，并在用户选「最小化到托盘」时同步置空 `self._ui_hwnd`，重开后由 watcher 重新捕获新句柄。
+- 主屏全链路实测通过：启动→X 关闭→是→驻留托盘→双击重开→再 X 关闭→否→进程退出；另加 tray 诊断日志（CreateWindowExW hwnd / Shell_NotifyIcon 结果 / 每条托盘消息）。
+
+## [0.44.24] - 2026-12-31
+
+### Added
+
+- **启动器 X 关闭拦截 + 系统托盘**：点导演台窗口的 X 不再「直接消失」——看门线程枚举轮询发现窗口 HWND 被销毁（与最小化区分：最小化时 HWND 仍在）后弹询问框：**是＝最小化到托盘（默认按钮）**，程序继续后台运行；**否＝彻底关闭**，停引擎并退出启动器。新增 Shell_NotifyIcon 托盘图标（零第三方依赖，与管理平台 tray.pyw 同一套 ctypes 写法）：双击托盘图标重新打开导演台窗口，右键菜单含 打开导演台 / 重启生成引擎 / 彻底关闭。仅持有单实例锁的主实例创建托盘与拦截线程；`--no-window` 模式不建托盘。
+
+## [0.44.23] - 2026-12-31
+
+### Added
+
+- 出图提交前 best-effort 卸载 Basalt-Ada 让位显存：前端 `yieldBasaltForImage()`（30 秒节流）**await 让位确认**——等后端返回"已卸载"（上限 8s）再额外等 1.5s 驱动层显存释放稳定期，然后才提交 prompt，确保完全让出后才开始出图；中转路由 `POST /xiaoneng/image_yield_basalt` 由后端转发 `127.0.0.1:18510/v1/unload`（浏览器直连会被 Basalt Origin 白名单 403）。8GB 卡上 Basalt 驻留约 6.8GB 与 ComfyUI Qwen↔MOSS 切换峰值叠加导致 dxgmms2.sys 蓝屏（四份 minidump 全指向显存管理器）；卸载后下一次 LLM 请求自动懒加载回来。任何失败（Basalt 未启动/忙/超时）静默跳过，不阻断出图。
+
+## [0.44.22] - 2026-12-31
+
+### Fixed
+
+- **跨模块参数污染修复（「提示词与图不符合」根因之一）**：`collectParams()` 此前以 `currentToolType()`（当前选中的子标签）为参数缓存键，而一键生成期间表单渲染的是批次锁定的工具——批次中途切换子标签后，批次工具的提示词/种子/save_prefix 被写进当前所看模块的键里，切回该模块手动生成时表单里静默躺着上一个模块的旧提示词。现改以 `renderedFormType`（表单实际所属工具）为存储键。
+- **提交前种子自动随机**：`control_after_generate` 只在 ComfyUI 原生前端生效；导演台直接 POST `/prompt`，固定种子使连续生成产出逐字节相同的重复图（实测 `Qwen_image_2.1_00028.png`==`00029.png`）。现每次提交前为 schema 标记 randomize 的字段（seed/seed2 等）滚动新随机值并写回表单与参数缓存，需要复现时把种子抄回来即可。
+
+## [0.44.21] - 2026-12-28
+
+### Fixed
+
+- **启动页永停「正在载入导演台界面…」的根因修复**：Edge 默认 profile 磁盘缓存损坏会使前端扩展模块 import 失败（`error_loading_extension AggregateError`），iframe 内外壳不挂载、等不到 `xiaoneng_director_ready`。启动器现默认给导演台窗口一个专属浏览器 profile（`%LOCALAPPDATA%\xiaoneng-director\edge-profile`，`--user-data-dir`），把缓存损坏隔离在导演台自身；config.json 新增 `browser_profile_dir`（填 `"default"` 回退旧行为，填路径则用该路径）。
+- ~~**视频生成中途引擎断开（CUDA OOM 硬崩溃）加固**：`vram_yield.py` v2~~ **已于 2026-12-30 移除**：用户不再与 Basalt-Ada 混合使用，显存让位钩子及其不可中断等待循环全部删除；导演台独占显卡。
+- **图像生成中途「停止」迟钝修复**：将 v0.9.1 仅用于视频侧 `selflift_runtime/nodes.py` 的中断检查移植到 `xiaoneng_image_nodes.py`——在两条采样入口包装 `model_function_wrapper`，每步（含 AIMDO 首步）进入 `model()` 前调用 `throw_exception_if_processing_interrupted()`，保留既有 wrapper 链；停止按钮改为等待 `execution_interrupted` 后再报停，避免提前假报「已停止」。
+- **启动器子进程 GBK 编码炸启动修复**：中文 Windows 下引擎子进程默认 stderr/文件编码为 GBK，自定义节点导入告警一旦带 ✅/emoji 等非 GBK 字符，`logging` 写日志抛 `UnicodeEncodeError: 'gbk' codec can't encode character '\u2705'` 直接把一次启动尝试炸掉（2026-12-28 实测）。`start_server` 现给子进程注入 `PYTHONIOENCODING=utf-8`＋`PYTHONUTF8=1`，stderr 与默认文件编码统一 UTF-8。
+
+### Added
+
+- **启动器常驻看门狗**：引擎就绪后启动器进程不再退出，而是驻留监控 8188；引擎崩溃/退出后自动重启（5s 轮询＋3s 宽限复查，连续 5 次失败才放弃），前端「与生成引擎的连接已断开，正在等待恢复…」由此获得真正的恢复路径。单实例锁（固定端口 bind）防多开重复监控；事件写 `logs/launcher-watchdog.log`；config.json 可用 `engine_watchdog: false` 关闭。
+
 ## [0.44.20] - 2026-12-28
 
 ### Added

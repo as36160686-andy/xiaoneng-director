@@ -26,6 +26,8 @@ from pathlib import Path
 from aiohttp import web
 from server import PromptServer
 
+from director_physical_delete import UnsafeDeletePath, delete_file
+
 log = logging.getLogger(__name__)
 
 VIDEO_EXTS = {".mp4", ".webm", ".mov", ".mkv", ".avi"}
@@ -243,8 +245,16 @@ async def xnd_edit_delete(request: web.Request) -> web.Response:
         target = _safe_rel(rel)
         if target is None or not target.is_file():
             return web.json_response({"ok": False, "error": f"文件不存在：{rel}"}, status=404)
-        target.unlink()
-        return web.json_response({"ok": True})
+        outcome = delete_file(target, _out_root().resolve())
+        if not outcome["ok"]:
+            return web.json_response({
+                "ok": False,
+                "error": f"物理删除失败：{outcome['error']}",
+                "failed": [{"path": rel, "error": outcome["error"]}],
+            }, status=500)
+        return web.json_response({"ok": True, "deleted": rel})
+    except UnsafeDeletePath as exc:
+        return web.json_response({"ok": False, "error": str(exc)}, status=400)
     except Exception as exc:  # pragma: no cover
         log.exception("xiaoneng-director: edit delete failed")
         return web.json_response({"ok": False, "error": str(exc)}, status=500)

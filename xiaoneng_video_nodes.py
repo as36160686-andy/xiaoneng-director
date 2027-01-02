@@ -147,7 +147,7 @@ def _rife_ckpt_options():
         except Exception:
             pass
     try:
-        from vfi_models.rife import CKPT_NAME_VER_DICT
+        from .vendor_nodes.frame_interpolation.vfi_models.rife import CKPT_NAME_VER_DICT
         from packaging import version
 
         return sorted(CKPT_NAME_VER_DICT.keys(),
@@ -528,8 +528,8 @@ class xiaoneng_FrameInterpUpscale(io.ComfyNode):
         _cleanup_vram(clean_ram, clean_vram)
         previews = []
         try:
-            # 插件以 custom_nodes.XB_ToolBox 命名空间加载，绝对路径 XB_ToolBox.* 不可用
-            from custom_nodes.XB_ToolBox.nodes.video.nodes_batch_video_merge import _saved_result
+            # 优先使用内嵌的 XB-ToolBox 视频节点子集，无需外部 XB_ToolBox 插件
+            from .vendor_nodes.xb_toolbox.nodes.video.nodes_batch_video_merge import _saved_result
 
             if merged_path:
                 previews = [r for r in (_saved_result(merged_path),) if r is not None]
